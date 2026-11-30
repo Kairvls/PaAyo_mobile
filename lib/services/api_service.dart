@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../core/constants/api.dart';
+import '../utils/api_errors.dart';
 
 class ApiService {
   static const String baseUrl = Api.baseUrl;
@@ -77,13 +78,15 @@ class ApiService {
       return data;
     } on DioException catch (e) {
       final data = e.response?.data;
-      final message = data is Map ? data["message"]?.toString() : null;
       return {
         "success": false,
-        "message": message ??
-            (e.response == null
-                ? "Network error. Check your connection and try again."
-                : "Server error (${e.response?.statusCode}). Please try again."),
+        "message": ApiErrors.failureMessage(
+          data,
+          statusCode: e.response?.statusCode,
+          fallback: e.response == null
+              ? "Network error. Check your connection and try again."
+              : "Server error (${e.response?.statusCode}). Please try again.",
+        ),
       };
     } catch (_) {
       return {
@@ -137,15 +140,8 @@ class ApiService {
     }
   }
 
-  String? _firstValidationError(Map<String, dynamic> data) {
-    final errors = data["errors"];
-    if (errors is! Map) return null;
-    for (final value in errors.values) {
-      if (value is List && value.isNotEmpty) return value.first.toString();
-      if (value != null) return value.toString();
-    }
-    return null;
-  }
+  String? _firstValidationError(Map<String, dynamic> data) =>
+      ApiErrors.firstValidationError(data);
 
   Future<List<dynamic>> getRooms() async {
     final response = await dio.get(
@@ -417,7 +413,7 @@ class ApiService {
       );
     }
 
-    return await dio.post(
+    final response = await dio.post(
       "$baseUrl/submit-report",
       data: formData,
       options: _reporterOptions(
@@ -425,8 +421,179 @@ class ApiService {
           sendTimeout: const Duration(seconds: 45),
           receiveTimeout: const Duration(seconds: 45),
           receiveDataWhenStatusError: true,
+          validateStatus: (s) => s != null && s < 600,
         ),
       ),
     );
+
+    // Normalize Laravel 422 `errors` into a top-level message for the UI.
+    if (response.statusCode != null &&
+        response.statusCode! >= 400 &&
+        response.data is Map) {
+      final data = Map<String, dynamic>.from(response.data as Map);
+      data["message"] = ApiErrors.failureMessage(
+        data,
+        statusCode: response.statusCode,
+        fallback: "Failed to submit report.",
+      );
+      response.data = data;
+    }
+
+    return response;
+  }
+
+  /// Resolve a scanned equipment QR for the teacher-borrow catalog.
+  Future<Map<String, dynamic>> getBorrowEquipmentByQr(String qr) async {
+    try {
+      final response = await dio.get(
+        "$baseUrl/reporter/borrow/qr/${Uri.encodeComponent(qr.trim())}",
+        options: _reporterOptions(
+          base: Options(validateStatus: (s) => s != null && s < 500),
+        ),
+      );
+      final data = response.data;
+      if (data is Map) return Map<String, dynamic>.from(data);
+      return {"success": false, "message": "Unexpected server response."};
+    } catch (_) {
+      return {
+        "success": false,
+        "message": "Couldn't reach the server. Check your connection.",
+      };
+    }
+  }
+
+  /// Landing borrow catalog + identity + caution (requires reporter PIN token).
+  Future<Map<String, dynamic>> borrowBootstrap() async {
+    try {
+      final response = await dio.get(
+        "$baseUrl/reporter/borrow/bootstrap",
+        options: _reporterOptions(
+          base: Options(validateStatus: (s) => s != null && s < 600),
+        ),
+      );
+      final data = response.data is Map
+          ? Map<String, dynamic>.from(response.data)
+          : <String, dynamic>{};
+      if (response.statusCode == 200 && data["success"] == true) {
+        return data;
+      }
+      data["success"] = false;
+      data["message"] = ApiErrors.failureMessage(
+        data,
+        statusCode: response.statusCode,
+        fallback: "Could not load borrowable equipment.",
+      );
+      return data;
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      return {
+        "success": false,
+        "pin_required": data is Map ? data["pin_required"] == true : false,
+        "message": ApiErrors.failureMessage(
+          data,
+          statusCode: e.response?.statusCode,
+          fallback: "Could not load borrowable equipment.",
+        ),
+      };
+    } catch (_) {
+      return {
+        "success": false,
+        "message": "Network error. Check your connection and try again.",
+      };
+    }
+  }
+
+  Future<Map<String, dynamic>> borrowStatus() async {
+    try {
+      final response = await dio.get(
+        "$baseUrl/reporter/borrow/status",
+        options: _reporterOptions(
+          base: Options(validateStatus: (s) => s != null && s < 500),
+        ),
+      );
+      final data = response.data is Map
+          ? Map<String, dynamic>.from(response.data)
+          : <String, dynamic>{};
+      if (response.statusCode == 200 && data["success"] == true) {
+        return data;
+      }
+      data["success"] = false;
+      data["message"] ??= "Could not load borrow status.";
+      return data;
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      return {
+        "success": false,
+        "pin_required": data is Map ? data["pin_required"] == true : false,
+        "message": data is Map
+            ? (data["message"]?.toString() ?? "Could not load status.")
+            : "Network error. Check your connection and try again.",
+      };
+    } catch (_) {
+      return {
+        "success": false,
+        "message": "Network error. Check your connection and try again.",
+      };
+    }
+  }
+
+  Future<Map<String, dynamic>> submitBorrow({
+    required String borrowDateIso,
+    required String returnDateIso,
+    required String location,
+    required String purpose,
+    required List<Map<String, dynamic>> items,
+    String? eventName,
+    String? eventType,
+  }) async {
+    try {
+      final response = await dio.post(
+        "$baseUrl/reporter/borrow",
+        data: {
+          "borrowing_date": borrowDateIso,
+          "borrowing_expected_return_date": returnDateIso,
+          "borrowing_event_location": location.trim(),
+          "borrowing_purpose": purpose.trim(),
+          if (eventName != null && eventName.trim().isNotEmpty)
+            "borrowing_event_name": eventName.trim(),
+          if (eventType != null && eventType.trim().isNotEmpty)
+            "borrowing_event_type": eventType.trim(),
+          "items": items,
+        },
+        options: _reporterOptions(
+          base: Options(validateStatus: (s) => s != null && s < 500),
+        ),
+      );
+      final data = response.data is Map
+          ? Map<String, dynamic>.from(response.data)
+          : <String, dynamic>{};
+      if (response.statusCode == 200 && data["success"] == true) {
+        clearReporterToken();
+        return data;
+      }
+      data["success"] = false;
+      data["message"] = ApiErrors.failureMessage(
+        data,
+        statusCode: response.statusCode,
+        fallback: "Could not submit borrow request.",
+      );
+      return data;
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      return {
+        "success": false,
+        "pin_required": data is Map ? data["pin_required"] == true : false,
+        "message": ApiErrors.failureMessage(
+          data,
+          statusCode: e.response?.statusCode,
+          fallback: "Could not submit borrow request.",
+        ),
+      };
+    } catch (_) {
+      return {
+        "success": false,
+        "message": "Network error. Check your connection and try again.",
+      };
+    }
   }
 }

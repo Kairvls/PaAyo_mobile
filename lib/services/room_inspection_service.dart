@@ -6,6 +6,7 @@ import 'package:path/path.dart';
 
 import '../core/constants/api.dart';
 import '../models/room_inspection.dart';
+import '../utils/api_errors.dart';
 
 class RoomInspectionException implements Exception {
   final String message;
@@ -140,19 +141,17 @@ class RoomInspectionService {
       data: form,
     );
 
-    if (res.statusCode == 422) {
-      final msg = res.data is Map
-          ? (res.data["message"]?.toString() ??
-              res.data["errors"]?.toString() ??
-              "Could not save inspection.")
-          : "Could not save inspection.";
-      throw RoomInspectionException(msg, statusCode: 422);
-    }
-
     if (res.statusCode != 200 || res.data is! Map) {
-      throw const RoomInspectionException("Could not save inspection.");
+      throw RoomInspectionException(
+        ApiErrors.failureMessage(
+          res.data,
+          statusCode: res.statusCode,
+          fallback: "Could not save inspection.",
+        ),
+        statusCode: res.statusCode,
+      );
     }
 
-    return res.data["message"]?.toString() ?? "Inspection recorded.";
+    return ApiErrors.messageFrom(res.data) ?? "Inspection recorded.";
   }
 }

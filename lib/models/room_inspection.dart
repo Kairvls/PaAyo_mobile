@@ -28,6 +28,8 @@ class RoomInspectionSchedule {
   });
 
   bool get isOverdue => status == "Overdue";
+  bool get isCompleted => status == "Completed";
+  bool get canInspect => !isCompleted;
 
   factory RoomInspectionSchedule.fromJson(Map<String, dynamic> json) {
     DateTime? d(dynamic v) {

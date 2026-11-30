@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../models/semester_inspection.dart';
 import '../../services/semester_inspection_service.dart';
+import '../../utils/input_limits.dart';
 
 class SemesterInspectScreen extends StatefulWidget {
   final int campaignId;
@@ -300,6 +301,10 @@ class _SemesterInspectScreenState extends State<SemesterInspectScreen> {
                     TextField(
                       controller: _findings,
                       maxLines: 4,
+                      maxLength: InputLimits.findings,
+                      inputFormatters: [
+                        LengthLimitingTextInputFormatter(InputLimits.findings),
+                      ],
                       style: const TextStyle(
                         color: _ink,
                         fontSize: 14.5,
@@ -320,6 +325,10 @@ class _SemesterInspectScreenState extends State<SemesterInspectScreen> {
                     TextField(
                       controller: _action,
                       maxLines: 2,
+                      maxLength: InputLimits.remarks,
+                      inputFormatters: [
+                        LengthLimitingTextInputFormatter(InputLimits.remarks),
+                      ],
                       style: const TextStyle(
                         color: _ink,
                         fontSize: 14.5,

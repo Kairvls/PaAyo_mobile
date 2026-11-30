@@ -63,7 +63,31 @@ class _SemesterInspectionDetailScreenState
     });
   }
 
+  Future<bool> _ensureCampaignOpen() async {
+    try {
+      final detail = await _future;
+      if (!detail.campaign.isOpen) {
+        if (!mounted) return false;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              detail.campaign.status == "Completed"
+                  ? "This campaign is completed and locked."
+                  : "This campaign is closed (${detail.campaign.status}).",
+            ),
+          ),
+        );
+        return false;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> _openItem(SemesterInspectionItem item) async {
+    if (!await _ensureCampaignOpen()) return;
+    if (!mounted) return;
     final saved = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
@@ -78,6 +102,8 @@ class _SemesterInspectionDetailScreenState
   }
 
   Future<void> _scan() async {
+    if (!await _ensureCampaignOpen()) return;
+    if (!mounted) return;
     final saved = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
@@ -111,14 +137,21 @@ class _SemesterInspectionDetailScreenState
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _scan,
-        backgroundColor: _blue,
-        icon: const Icon(Icons.qr_code_scanner_rounded, color: Colors.white),
-        label: const Text(
-          "Scan to inspect",
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
-        ),
+      floatingActionButton: FutureBuilder<SemesterCampaignDetail>(
+        future: _future,
+        builder: (context, snap) {
+          final open = snap.data?.campaign.isOpen ?? false;
+          if (!open) return const SizedBox.shrink();
+          return FloatingActionButton.extended(
+            onPressed: _scan,
+            backgroundColor: _blue,
+            icon: const Icon(Icons.qr_code_scanner_rounded, color: Colors.white),
+            label: const Text(
+              "Scan to inspect",
+              style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+            ),
+          );
+        },
       ),
       body: Column(
         children: [
@@ -149,7 +182,11 @@ class _SemesterInspectionDetailScreenState
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        "${campaign.scopeLabel} · ${p.inspected}/${p.total} done",
+                        [
+                          campaign.scopeLabel,
+                          "${p.inspected}/${p.total} done",
+                          if (!campaign.isOpen) campaign.status,
+                        ].join(" · "),
                         style: const TextStyle(color: _muted, fontSize: 12.5),
                       ),
                       const SizedBox(height: 8),

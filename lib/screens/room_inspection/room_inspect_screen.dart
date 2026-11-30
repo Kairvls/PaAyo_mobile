@@ -1,10 +1,12 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 
 import '../../services/room_inspection_service.dart';
+import '../../utils/input_limits.dart';
 
 class RoomInspectScreen extends StatefulWidget {
   final int scheduleId;
@@ -140,6 +142,7 @@ class _RoomInspectScreenState extends State<RoomInspectScreen> {
 
           final detail = snap.data!;
           final s = detail.schedule;
+          final locked = !s.canInspect;
 
           return ListView(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
@@ -163,6 +166,26 @@ class _RoomInspectScreenState extends State<RoomInspectScreen> {
                 ].join(" · "),
                 style: const TextStyle(color: _muted, fontSize: 13.5),
               ),
+              if (locked) ...[
+                const SizedBox(height: 16),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF0FDF4),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFBBF7D0)),
+                  ),
+                  child: const Text(
+                    "This inspection is already completed and cannot be edited.",
+                    style: TextStyle(
+                      color: Color(0xFF166534),
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 20),
               const Text(
                 "Checklist",
@@ -178,7 +201,9 @@ class _RoomInspectScreenState extends State<RoomInspectScreen> {
                   label: s.checklist[i],
                   value: _checkAnswers[i],
                   options: detail.checkStatuses,
-                  onChanged: (v) => setState(() => _checkAnswers[i] = v),
+                  onChanged: locked
+                      ? null
+                      : (v) => setState(() => _checkAnswers[i] = v),
                 ),
                 const SizedBox(height: 8),
               ],
@@ -200,7 +225,9 @@ class _RoomInspectScreenState extends State<RoomInspectScreen> {
                     ChoiceChip(
                       label: Text(r),
                       selected: _result == r,
-                      onSelected: (_) => setState(() => _result = r),
+                      onSelected: locked
+                          ? null
+                          : (_) => setState(() => _result = r),
                       selectedColor: _blue,
                       labelStyle: TextStyle(
                         color: _result == r ? Colors.white : _ink,
@@ -219,6 +246,11 @@ class _RoomInspectScreenState extends State<RoomInspectScreen> {
               TextField(
                 controller: _findings,
                 maxLines: 3,
+                maxLength: InputLimits.findings,
+                enabled: !locked,
+                inputFormatters: [
+                  LengthLimitingTextInputFormatter(InputLimits.findings),
+                ],
                 decoration: InputDecoration(
                   labelText: "Findings",
                   hintText: "What did you notice?",
@@ -231,6 +263,11 @@ class _RoomInspectScreenState extends State<RoomInspectScreen> {
               TextField(
                 controller: _action,
                 maxLines: 2,
+                maxLength: InputLimits.remarks,
+                enabled: !locked,
+                inputFormatters: [
+                  LengthLimitingTextInputFormatter(InputLimits.remarks),
+                ],
                 decoration: InputDecoration(
                   labelText: "Action taken (optional)",
                   border: OutlineInputBorder(
@@ -238,28 +275,32 @@ class _RoomInspectScreenState extends State<RoomInspectScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: 14),
-              OutlinedButton.icon(
-                onPressed: _pickProof,
-                icon: const Icon(Icons.photo_camera_outlined),
-                label: Text(_proof == null ? "Add proof photo" : "Retake proof"),
-              ),
-              if (_proof != null) ...[
-                const SizedBox(height: 10),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: Image.file(_proof!, height: 140, fit: BoxFit.cover),
+              if (!locked) ...[
+                const SizedBox(height: 14),
+                OutlinedButton.icon(
+                  onPressed: _pickProof,
+                  icon: const Icon(Icons.photo_camera_outlined),
+                  label: Text(
+                    _proof == null ? "Add proof photo" : "Retake proof",
+                  ),
+                ),
+                if (_proof != null) ...[
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.file(_proof!, height: 140, fit: BoxFit.cover),
+                  ),
+                ],
+                const SizedBox(height: 20),
+                FilledButton(
+                  onPressed: _saving ? null : () => _submit(detail),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _blue,
+                    minimumSize: const Size.fromHeight(48),
+                  ),
+                  child: Text(_saving ? "Saving…" : "Save inspection"),
                 ),
               ],
-              const SizedBox(height: 20),
-              FilledButton(
-                onPressed: _saving ? null : () => _submit(detail),
-                style: FilledButton.styleFrom(
-                  backgroundColor: _blue,
-                  minimumSize: const Size.fromHeight(48),
-                ),
-                child: Text(_saving ? "Saving…" : "Save inspection"),
-              ),
             ],
           );
         },
@@ -272,13 +313,13 @@ class _CheckRow extends StatelessWidget {
   final String label;
   final String value;
   final List<String> options;
-  final ValueChanged<String> onChanged;
+  final ValueChanged<String>? onChanged;
 
   const _CheckRow({
     required this.label,
     required this.value,
     required this.options,
-    required this.onChanged,
+    this.onChanged,
   });
 
   @override
@@ -310,7 +351,7 @@ class _CheckRow extends StatelessWidget {
                       right: opt == options.last ? 0 : 6,
                     ),
                     child: InkWell(
-                      onTap: () => onChanged(opt),
+                      onTap: onChanged == null ? null : () => onChanged!(opt),
                       borderRadius: BorderRadius.circular(8),
                       child: Container(
                         padding: const EdgeInsets.symmetric(vertical: 8),

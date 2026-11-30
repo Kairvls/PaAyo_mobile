@@ -253,6 +253,19 @@ class _SemesterInspectionsScreenState extends State<SemesterInspectionsScreen> {
                                   child: InkWell(
                                     borderRadius: BorderRadius.circular(16),
                                     onTap: () async {
+                                      if (!c.isOpen) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              c.status == "Completed"
+                                                  ? "This campaign is completed and locked."
+                                                  : "This campaign is closed (${c.status}).",
+                                            ),
+                                          ),
+                                        );
+                                        return;
+                                      }
                                       await Navigator.push(
                                         context,
                                         MaterialPageRoute(

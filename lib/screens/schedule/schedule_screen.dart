@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 
 import '../../models/equipment.dart';
 import '../../services/maintenance_service.dart';
+import '../../utils/input_limits.dart';
 import '../../widgets/product_list_row.dart';
 import '../qr/qr_scanner_screen.dart';
 import '../qr/view_details_sheets.dart';
@@ -155,6 +156,17 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
             child: TextField(
               controller: _search,
               textInputAction: TextInputAction.search,
+              maxLength: InputLimits.search,
+              inputFormatters: [
+                LengthLimitingTextInputFormatter(InputLimits.search),
+              ],
+              buildCounter: (
+                context, {
+                required currentLength,
+                required isFocused,
+                maxLength,
+              }) =>
+                  null,
               onChanged: (_) => setState(() {}),
               onSubmitted: (_) => setState(() {}),
               style: const TextStyle(

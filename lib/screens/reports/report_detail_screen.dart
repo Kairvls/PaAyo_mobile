@@ -8,7 +8,9 @@ import 'package:flutter/services.dart';
 
 import '../../models/maintenance_report.dart';
 import '../../services/maintenance_service.dart';
+import '../../utils/api_errors.dart';
 import '../../utils/input_limits.dart';
+import '../../utils/proof_image.dart';
 import '../../utils/report_status.dart';
 import '../../widgets/report_photo_attachment.dart';
 import '../../widgets/sweet_alert.dart';
@@ -140,9 +142,14 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
 
   bool _canUpdate(MaintenanceReport report) {
     if (_allowedStatuses(report).isEmpty) return false;
-    if (report.status == ReportStatuses.processing ||
-        report.status == ReportStatuses.forReplacement) {
+    // Processing: must be the assigned handler.
+    if (report.status == ReportStatuses.processing) {
       return report.assignedPersonnelId != null &&
+          report.assignedPersonnelId == _personnelId;
+    }
+    // For Replacement: allow when unassigned (API) or assigned to me.
+    if (report.status == ReportStatuses.forReplacement) {
+      return report.assignedPersonnelId == null ||
           report.assignedPersonnelId == _personnelId;
     }
     return true;
@@ -377,6 +384,30 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
       return;
     }
 
+    final remarksRequired = status == "Resolved" ||
+        status == "For Replacement" ||
+        status == "Rejected" ||
+        status == "Closed / Cancelled";
+    if (remarksRequired && _remarks.text.trim().isEmpty) {
+      setState(() {
+        _statusValidationError = status == "For Replacement"
+            ? "Add replacement notes before submitting."
+            : "Remarks are required for this status.";
+        _equipmentValidationError = null;
+      });
+      return;
+    }
+
+    final photoErr = await ProofImage.validate(
+      _image,
+      maxBytes: ProofImage.maxBytesMaintenance,
+    );
+    if (photoErr != null) {
+      if (!mounted) return;
+      setState(() => _statusValidationError = photoErr);
+      return;
+    }
+
     _clearValidationErrors();
 
     final confirmed = await _confirmStatusUpdate(
@@ -410,9 +441,11 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
           data["success"] == true;
 
       if (!ok) {
-        final message = data is Map
-            ? (data["message"]?.toString() ?? "Unable to update report.")
-            : "Unable to update report.";
+        final message = ApiErrors.failureMessage(
+          data,
+          statusCode: response.statusCode,
+          fallback: "Unable to update report.",
+        );
         await showSweetAlertError(
           context: context,
           title: "Unable to update",
@@ -421,8 +454,9 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
         return;
       }
 
-      final message = (data["message"]?.toString() ?? "Report updated.");
-      final partial = data is Map && data["partial"] == true;
+      final body = Map<String, dynamic>.from(data);
+      final message = ApiErrors.messageFrom(body) ?? "Report updated.";
+      final partial = body["partial"] == true;
 
       await showSweetAlertSuccess(
         context: context,
@@ -435,9 +469,9 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
       _remarks.clear();
       _image = null;
 
-      if (data is Map && data["report"] is Map) {
+      if (body["report"] is Map) {
         final updated = MaintenanceReport.fromJson(
-          Map<String, dynamic>.from(data["report"] as Map),
+          Map<String, dynamic>.from(body["report"] as Map),
         );
         if (updated.openItems.isEmpty &&
             !const {"Pending", "Processing"}.contains(updated.status)) {
@@ -630,6 +664,60 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                         ),
                       ),
                       const SizedBox(height: 8),
+                      Text(
+                        report.isMultiItem
+                            ? "After starting, you can resolve or send individual equipment for replacement."
+                            : "Starting this report will make you responsible for handling it.",
+                        style: const TextStyle(color: _muted, fontSize: 12),
+                      ),
+                      const SizedBox(height: 16),
+                      const Text(
+                        "Or close this report",
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: _ink,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: _remarks,
+                        minLines: 2,
+                        maxLines: 4,
+                        maxLength: InputLimits.remarks,
+                        inputFormatters: [
+                          LengthLimitingTextInputFormatter(InputLimits.remarks),
+                        ],
+                        buildCounter: (
+                          context, {
+                          required currentLength,
+                          required isFocused,
+                          maxLength,
+                        }) =>
+                            null,
+                        onChanged: (_) {
+                          if (_statusValidationError != null) {
+                            setState(() => _statusValidationError = null);
+                          }
+                        },
+                        decoration: InputDecoration(
+                          hintText: "Remarks required to reject or close",
+                          filled: true,
+                          fillColor: Colors.white,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                      ),
+                      _inlineValidationText(_statusValidationError),
+                      const SizedBox(height: 12),
+                      ReportPhotoAttachment(
+                        image: _image,
+                        enabled: !_submitting,
+                        maxBytes: ProofImage.maxBytesMaintenance,
+                        onChanged: (file) => setState(() => _image = file),
+                      ),
+                      const SizedBox(height: 12),
                       SizedBox(
                         width: double.infinity,
                         child: OutlinedButton(
@@ -671,13 +759,6 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                             style: TextStyle(fontWeight: FontWeight.w700),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        report.isMultiItem
-                            ? "After starting, you can resolve or send individual equipment for replacement."
-                            : "Starting this report will make you responsible for handling it.",
-                        style: const TextStyle(color: _muted, fontSize: 12),
                       ),
                     ] else if (report.status == ReportStatuses.processing ||
                         report.status == ReportStatuses.forReplacement) ...[
@@ -738,8 +819,19 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                           maxLength,
                         }) =>
                             null,
+                        onChanged: (_) {
+                          if (_statusValidationError != null) {
+                            setState(() => _statusValidationError = null);
+                          }
+                        },
                         decoration: InputDecoration(
-                          hintText: "Remarks (optional)",
+                          hintText: _selectedStatus == "For Replacement"
+                              ? "Replacement notes (required)"
+                              : _selectedStatus == "Resolved" ||
+                                      _selectedStatus == "Rejected" ||
+                                      _selectedStatus == "Closed / Cancelled"
+                                  ? "Remarks (required)"
+                                  : "Remarks (optional)",
                           filled: true,
                           fillColor: Colors.white,
                           border: OutlineInputBorder(
@@ -751,6 +843,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                       ReportPhotoAttachment(
                         image: _image,
                         enabled: !_submitting,
+                        maxBytes: ProofImage.maxBytesMaintenance,
                         onChanged: (file) => setState(() => _image = file),
                       ),
                       const SizedBox(height: 12),
@@ -797,7 +890,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
   }
 }
 
-class _EquipmentItemCard extends StatelessWidget {
+class _EquipmentItemCard extends StatefulWidget {
   final MaintenanceReportItem item;
   final Color statusColor;
 
@@ -807,7 +900,38 @@ class _EquipmentItemCard extends StatelessWidget {
   });
 
   @override
+  State<_EquipmentItemCard> createState() => _EquipmentItemCardState();
+}
+
+class _EquipmentItemCardState extends State<_EquipmentItemCard> {
+  bool _expanded = false;
+
+  /// Always-visible identity fields (collapsed).
+  List<MapEntry<String, String>> get _importantRows {
+    String dash(String? v) =>
+        (v == null || v.trim().isEmpty) ? "—" : v.trim();
+    final item = widget.item;
+    final brandModel = [
+      if ((item.brand ?? "").trim().isNotEmpty) item.brand!.trim(),
+      if ((item.model ?? "").trim().isNotEmpty) item.model!.trim(),
+    ].join(" · ");
+
+    return [
+      MapEntry("Room", dash(item.room)),
+      MapEntry("Asset tag", dash(item.assetTag)),
+      MapEntry("Condition", dash(item.condition)),
+      MapEntry(
+        "Brand / Model",
+        brandModel.isEmpty ? "—" : brandModel,
+      ),
+    ];
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final item = widget.item;
+    final statusColor = widget.statusColor;
+
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(bottom: 12),
@@ -860,7 +984,7 @@ class _EquipmentItemCard extends StatelessWidget {
           ] else ...[
             const SizedBox(height: 12),
             const Text(
-              "Full profile",
+              "Important details",
               style: TextStyle(
                 fontWeight: FontWeight.w700,
                 color: Color(0xFF64748B),
@@ -869,7 +993,66 @@ class _EquipmentItemCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 8),
-            _DetailGrid(rows: item.profileRows),
+            _DetailGrid(rows: _importantRows),
+            const SizedBox(height: 4),
+            Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () => setState(() => _expanded = !_expanded),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Row(
+                    children: [
+                      Text(
+                        _expanded ? "Hide full profile" : "Show full profile",
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF0025CC),
+                          fontSize: 13,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      AnimatedRotation(
+                        turns: _expanded ? 0.5 : 0,
+                        duration: const Duration(milliseconds: 180),
+                        child: const Icon(
+                          Icons.expand_more_rounded,
+                          size: 20,
+                          color: Color(0xFF0025CC),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            AnimatedCrossFade(
+              firstChild: const SizedBox(width: double.infinity),
+              secondChild: Padding(
+                padding: const EdgeInsets.only(top: 4, bottom: 2),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      "Full profile",
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF64748B),
+                        fontSize: 11,
+                        letterSpacing: 0.4,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    _DetailGrid(rows: item.profileRows),
+                  ],
+                ),
+              ),
+              crossFadeState: _expanded
+                  ? CrossFadeState.showSecond
+                  : CrossFadeState.showFirst,
+              duration: const Duration(milliseconds: 200),
+            ),
           ],
         ],
       ),

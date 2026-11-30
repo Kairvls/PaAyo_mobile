@@ -100,10 +100,19 @@ Future<Equipment?> showComputerSetMemberPicker({
                                     map["member_role"] ??
                                     "")
                                 .toString();
+                            // Match held-equipment gate: explicit can_report,
+                            // else require a room and no block reason.
                             final canReport = map.containsKey("can_report")
                                 ? (map["can_report"] == true ||
                                     map["can_report"] == 1)
-                                : true;
+                                : ((map["room_id"]?.toString() ?? "")
+                                        .trim()
+                                        .isNotEmpty &&
+                                    (map["report_block_reason"]
+                                                ?.toString()
+                                                .trim() ??
+                                            "")
+                                        .isEmpty);
                             final block =
                                 map["report_block_reason"]?.toString().trim() ??
                                     "";

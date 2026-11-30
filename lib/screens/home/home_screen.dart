@@ -53,6 +53,15 @@ class _HomeScreenState extends State<HomeScreen>
       icon:     Icons.assignment_outlined,
     ),
     _HomeAction(
+      eyebrow:  "BORROW",
+      headline: "Borrow\nEquipment",
+      subtitle: "Request campus gear for class or events.\nPIN verify, then Property reviews your slip.",
+      cta:      "Borrow equipment",
+      route:    "/borrow",
+      image:    "assets/images/borrow.png",
+      icon:     Icons.handshake_outlined,
+    ),
+    _HomeAction(
       eyebrow:  "MAINTENANCE",
       headline: "Monitor Maintenance\nEquipment",
       subtitle: "Scan QR codes to track status and\nlog maintenance history.",

@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../../models/equipment.dart';
 import '../../services/maintenance_service.dart';
+import '../../utils/api_errors.dart';
+import '../../utils/input_limits.dart';
 
 class EquipmentScheduleScreen extends StatefulWidget {
   final Equipment equipment;
@@ -648,11 +651,15 @@ class _ScheduleFormScreenState extends State<_ScheduleFormScreen> {
       setState(() => _saving = false);
 
       if (!ok) {
-        final msg = res.data is Map ? res.data["message"]?.toString() : null;
-        _snack(msg ??
-            (_isCreate
+        _snack(
+          ApiErrors.failureMessage(
+            res.data,
+            statusCode: res.statusCode,
+            fallback: _isCreate
                 ? "Could not create the schedule."
-                : "Could not update the schedule."));
+                : "Could not update the schedule.",
+          ),
+        );
         return;
       }
 
@@ -768,7 +775,12 @@ class _ScheduleFormScreenState extends State<_ScheduleFormScreen> {
                     const SizedBox(height: 18),
                     _label("Description"),
                     const SizedBox(height: 8),
-                    _textCard(_description, "Optional details", maxLines: 3),
+                    _textCard(
+                      _description,
+                      "Optional details",
+                      maxLines: 3,
+                      maxLength: InputLimits.findings,
+                    ),
                     const SizedBox(height: 18),
                     _label("Frequency"),
                     const SizedBox(height: 12),
@@ -909,7 +921,12 @@ class _ScheduleFormScreenState extends State<_ScheduleFormScreen> {
         ),
       );
 
-  Widget _textCard(TextEditingController c, String hint, {int maxLines = 1}) {
+  Widget _textCard(
+    TextEditingController c,
+    String hint, {
+    int maxLines = 1,
+    int maxLength = InputLimits.scheduleTitle,
+  }) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       decoration: BoxDecoration(
@@ -920,6 +937,15 @@ class _ScheduleFormScreenState extends State<_ScheduleFormScreen> {
       child: TextField(
         controller: c,
         maxLines: maxLines,
+        maxLength: maxLength,
+        inputFormatters: [LengthLimitingTextInputFormatter(maxLength)],
+        buildCounter: (
+          context, {
+          required currentLength,
+          required isFocused,
+          maxLength,
+        }) =>
+            null,
         style: const TextStyle(
           fontSize: 15,
           fontWeight: FontWeight.w600,

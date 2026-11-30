@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../models/computer_set_scan.dart';
 import '../../services/api_service.dart';
+import '../../utils/api_errors.dart';
 import '../../utils/input_limits.dart';
+import '../../utils/proof_image.dart';
 import '../../widgets/computer_set_member_sheet.dart';
 import '../qr/qr_scanner_screen.dart';
 import 'dart:async';
@@ -1165,7 +1167,7 @@ class _ReportScreenState extends State<ReportScreen>
                   ),
                 ),
                 onPressed: () async {
-                  if (validateForm()) {
+                  if (await validateFormForSubmit()) {
                     await confirmSubmitReport();
                   }
                 },
@@ -1482,13 +1484,20 @@ class _ReportScreenState extends State<ReportScreen>
       if (selectedEquipmentId != equipmentId) return;
     }
 
+    final cappedIssue = issue.length > InputLimits.issue
+        ? issue.substring(0, InputLimits.issue)
+        : issue;
+    final cappedDetails = _draftDetails.length > InputLimits.problemDetails
+        ? _draftDetails.substring(0, InputLimits.problemDetails)
+        : _draftDetails;
+
     final item = _ReportEquipmentItem(
       roomId: selectedRoomId!,
       locationLabel: selectedLocation ?? "",
       id: equipmentId,
       displayLabel: selectedEquipmentLabel!,
-      issue: issue,
-      problemDetails: _draftDetails,
+      issue: cappedIssue,
+      problemDetails: cappedDetails,
       openReportTicket: _openReportTicketOf(selectedEquipmentDetails ?? {}),
       details: selectedEquipmentDetails,
       checks: checkAnswers,
@@ -3202,7 +3211,17 @@ class _ReportScreenState extends State<ReportScreen>
   Future<void> pickItemPhoto(_ReportEquipmentItem item) async {
     final file = await _pickPhoto();
     if (!mounted || file == null) return;
-    setState(() => item.photo = file);
+    final accepted = await ProofImage.acceptOrNull(
+      file,
+      onInvalid: (msg) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(behavior: SnackBarBehavior.floating, content: Text(msg)),
+        );
+      },
+    );
+    if (!mounted || accepted == null) return;
+    setState(() => item.photo = accepted);
   }
 
   Future<File?> _pickPhoto() async {
@@ -3439,18 +3458,24 @@ class _ReportScreenState extends State<ReportScreen>
                   setDialogState(() => phase = "error");
                   return;
                 }
-                if (response.statusCode != null &&
-                    response.statusCode! >= 400) {
-                  errorMessage = data is Map
-                      ? (data["message"]?.toString() ?? errorMessage)
-                      : errorMessage;
+                final ok = response.statusCode != null &&
+                    response.statusCode! < 400 &&
+                    data is Map &&
+                    data["success"] != false;
+
+                if (!ok) {
+                  errorMessage = ApiErrors.failureMessage(
+                    data,
+                    statusCode: response.statusCode,
+                    fallback: errorMessage,
+                  );
                   isSending = false;
                   setDialogState(() => phase = "error");
                   return;
                 }
 
-                final serverMessage =
-                    data is Map ? data["message"]?.toString() : null;
+                final body = Map<String, dynamic>.from(data);
+                final serverMessage = ApiErrors.messageFrom(body);
                 if (serverMessage != null && serverMessage.isNotEmpty) {
                   successMessage = serverMessage;
                 } else if (totalItems > 1) {
@@ -3458,11 +3483,8 @@ class _ReportScreenState extends State<ReportScreen>
                       "Your report with $totalItems equipment items was sent successfully.";
                 }
 
-                final level =
-                    data is Map ? data["severity"]?.toString().trim() ?? "" : "";
-                final reason = data is Map
-                    ? data["severity_reason"]?.toString().trim() ?? ""
-                    : "";
+                final level = body["severity"]?.toString().trim() ?? "";
+                final reason = body["severity_reason"]?.toString().trim() ?? "";
                 if (level.isNotEmpty) {
                   successMessage += "\n\nPriority: $level."
                       "${reason.isEmpty ? "" : " $reason"}";
@@ -3478,9 +3500,16 @@ class _ReportScreenState extends State<ReportScreen>
                 errorMessage = "Failed to submit report.";
                 if (e is DioException) {
                   final data = e.response?.data;
-                  if (data is Map) {
-                    errorMessage =
-                        data["message"]?.toString() ?? errorMessage;
+                  if (data is Map && data["pin_required"] == true) {
+                    needsReverify = true;
+                    errorTitle = "Verify again";
+                    errorMessage = _reverifyMessage;
+                  } else if (data is Map) {
+                    errorMessage = ApiErrors.failureMessage(
+                      data,
+                      statusCode: e.response?.statusCode,
+                      fallback: errorMessage,
+                    );
                   } else if (data is String) {
                     final trimmed = data.trim();
                     if (trimmed.startsWith("<!DOCTYPE") ||
@@ -3490,17 +3519,11 @@ class _ReportScreenState extends State<ReportScreen>
                           ? "Server error while submitting the report. Please try again."
                           : "Server error ($status) while submitting the report. Please try again.";
                     } else {
-                      errorMessage =
-                          trimmed.isEmpty ? errorMessage : trimmed;
+                      errorMessage = ApiErrors.sanitize(trimmed) ??
+                          (trimmed.isEmpty ? errorMessage : trimmed);
                     }
                   } else {
                     errorMessage = e.message ?? errorMessage;
-                  }
-
-                  if (data is Map && data["pin_required"] == true) {
-                    needsReverify = true;
-                    errorTitle = "Verify again";
-                    errorMessage = _reverifyMessage;
                   }
                 }
 
@@ -3841,6 +3864,30 @@ class _ReportScreenState extends State<ReportScreen>
       hasError = true;
     }
 
+    for (final item in selectedItems) {
+      if (item.issue.trim().isEmpty && item.problemDetails.trim().isEmpty) {
+        itemsError =
+            "Each item needs a suggested issue or additional details.";
+        firstErrorKey ??= itemsKey;
+        hasError = true;
+        break;
+      }
+      if (item.issue.length > InputLimits.issue) {
+        itemsError =
+            "Issue text is too long (max ${InputLimits.issue} characters).";
+        firstErrorKey ??= itemsKey;
+        hasError = true;
+        break;
+      }
+      if (item.problemDetails.length > InputLimits.problemDetails) {
+        itemsError =
+            "Details are too long (max ${InputLimits.problemDetails} characters).";
+        firstErrorKey ??= itemsKey;
+        hasError = true;
+        break;
+      }
+    }
+
     setState(() {});
 
     if (hasError) {
@@ -3851,6 +3898,30 @@ class _ReportScreenState extends State<ReportScreen>
       return false;
     }
 
+    return true;
+  }
+
+  /// Sync field checks + proof photo mime/size (web validateProofFile parity).
+  Future<bool> validateFormForSubmit() async {
+    if (!validateForm()) return false;
+
+    for (final item in selectedItems) {
+      final photoErr = await ProofImage.validate(item.photo);
+      if (photoErr != null) {
+        if (!mounted) return false;
+        setState(() => itemsError = photoErr);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text("${item.displayLabel}: $photoErr"),
+          ),
+        );
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          scrollToField(itemsKey);
+        });
+        return false;
+      }
+    }
     return true;
   }
 

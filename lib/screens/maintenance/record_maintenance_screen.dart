@@ -2,11 +2,14 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../models/equipment.dart';
 import '../../services/maintenance_service.dart';
+import '../../utils/api_errors.dart';
+import '../../utils/input_limits.dart';
 
 class RecordMaintenanceScreen extends StatefulWidget {
   final Equipment equipment;
@@ -109,6 +112,10 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
       _snack("Please enter the repair / service action.");
       return;
     }
+    if (_isReplacement && _replacementRemarks.text.trim().isEmpty) {
+      _snack("Add replacement notes before saving.");
+      return;
+    }
 
     final personnelIdStr = await _storage.read(key: "user_id");
     final personnelId = int.tryParse(personnelIdStr ?? "");
@@ -150,12 +157,14 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
       setState(() => _saving = false);
 
       if (!ok) {
-        final msg = res.data is Map ? res.data["message"]?.toString() : null;
         _snack(
-          msg ??
-              (_isCompleting
-                  ? "Could not complete this maintenance."
-                  : "Could not save the maintenance record."),
+          ApiErrors.failureMessage(
+            res.data,
+            statusCode: res.statusCode,
+            fallback: _isCompleting
+                ? "Could not complete this maintenance."
+                : "Could not save the maintenance record.",
+          ),
         );
         return;
       }
@@ -334,15 +343,17 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
                       _repairAction,
                       "What action did you take?",
                       maxLines: 3,
+                      maxLength: InputLimits.remarks,
                     ),
                     if (_isReplacement) ...[
                       const SizedBox(height: 18),
-                      _label("Replacement Remarks", optional: true),
+                      _label("Replacement Remarks"),
                       const SizedBox(height: 8),
                       _input(
                         _replacementRemarks,
-                        "Notes about the replacement.",
+                        "Notes about the replacement (required).",
                         maxLines: 3,
+                        maxLength: InputLimits.remarks,
                       ),
                     ],
                     const SizedBox(height: 18),
@@ -509,6 +520,7 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
     TextEditingController c,
     String hint, {
     int maxLines = 1,
+    int maxLength = InputLimits.findings,
   }) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -520,6 +532,15 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
       child: TextField(
         controller: c,
         maxLines: maxLines,
+        maxLength: maxLength,
+        inputFormatters: [LengthLimitingTextInputFormatter(maxLength)],
+        buildCounter: (
+          context, {
+          required currentLength,
+          required isFocused,
+          maxLength,
+        }) =>
+            null,
         style: const TextStyle(
           fontSize: 15,
           fontWeight: FontWeight.w600,

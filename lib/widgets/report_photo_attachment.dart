@@ -3,12 +3,15 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../utils/proof_image.dart';
+
 class ReportPhotoAttachment extends StatelessWidget {
   final File? image;
   final ValueChanged<File?> onChanged;
   final bool enabled;
   final String title;
   final String subtitle;
+  final int maxBytes;
 
   const ReportPhotoAttachment({
     super.key,
@@ -17,6 +20,7 @@ class ReportPhotoAttachment extends StatelessWidget {
     this.enabled = true,
     this.title = "Proof photo",
     this.subtitle = "Optional — attach a photo for this update",
+    this.maxBytes = ProofImage.maxBytesReporter,
   });
 
   static const _ink = Color(0xFF0F172A);
@@ -30,10 +34,20 @@ class ReportPhotoAttachment extends StatelessWidget {
     final picked = await picker.pickImage(
       source: source,
       imageQuality: 80,
+      maxWidth: 1600,
+      maxHeight: 1600,
     );
-    if (picked != null) {
-      onChanged(File(picked.path));
-    }
+    if (picked == null) return;
+    final accepted = await ProofImage.acceptOrNull(
+      File(picked.path),
+      maxBytes: maxBytes,
+      onInvalid: (msg) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(behavior: SnackBarBehavior.floating, content: Text(msg)),
+        );
+      },
+    );
+    if (accepted != null) onChanged(accepted);
   }
 
   Future<void> _showOptions(BuildContext context) async {

@@ -7,6 +7,7 @@ import 'screens/splash/splash_screen.dart';
 import 'screens/home/home_screen.dart';
 import 'screens/home/maintenance_home_screen.dart';
 import 'screens/report/report_screen.dart';
+import 'screens/borrow/borrow_screen.dart';
 import 'screens/qr/qr_scanner_screen.dart';
 import 'screens/equipment/equipment_screen.dart';
 import 'screens/history/history_screen.dart';
@@ -16,6 +17,7 @@ import 'screens/reports/reports_screen.dart';
 import 'screens/auth/login_screen.dart';
 import 'screens/room_inspection/room_inspections_screen.dart';
 import 'screens/semester/semester_inspections_screen.dart';
+import 'widgets/auth_gate.dart';
 
 void main() {
   final widgetsBinding = WidgetsFlutterBinding.ensureInitialized();
@@ -37,17 +39,20 @@ class PaAyoMobile extends StatelessWidget {
       routes: {
         '/': (_) => const SplashScreen(),
         '/home': (_) => const HomeScreen(),
-        '/dashboard': (_) => const MaintenanceHomeScreen(),
+        '/dashboard': (_) => const AuthGate(child: MaintenanceHomeScreen()),
         '/login': (_) => const LoginScreen(),
         '/report': (_) => const ReportScreen(),
-        '/scanner': (_) => const QRScannerScreen(),
-        '/equipment': (_) => const EquipmentScreen(),
-        '/history': (_) => const HistoryScreen(),
-        '/schedule': (_) => const ScheduleScreen(),
-        '/maintenance': (_) => const MaintenanceScreen(),
-        '/room-inspections': (_) => const RoomInspectionsScreen(),
-        '/reports': (_) => const ReportsScreen(),
-        '/semester-inspections': (_) => const SemesterInspectionsScreen(),
+        '/borrow': (_) => const BorrowScreen(),
+        '/scanner': (_) => const AuthGate(child: QRScannerScreen()),
+        '/equipment': (_) => const AuthGate(child: EquipmentScreen()),
+        '/history': (_) => const AuthGate(child: HistoryScreen()),
+        '/schedule': (_) => const AuthGate(child: ScheduleScreen()),
+        '/maintenance': (_) => const AuthGate(child: MaintenanceScreen()),
+        '/room-inspections': (_) =>
+            const AuthGate(child: RoomInspectionsScreen()),
+        '/reports': (_) => const AuthGate(child: ReportsScreen()),
+        '/semester-inspections': (_) =>
+            const AuthGate(child: SemesterInspectionsScreen()),
       },
     );
   }

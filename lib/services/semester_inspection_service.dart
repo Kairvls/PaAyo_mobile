@@ -6,6 +6,7 @@ import 'package:path/path.dart';
 
 import '../core/constants/api.dart';
 import '../models/semester_inspection.dart';
+import '../utils/api_errors.dart';
 
 class SemesterInspectionException implements Exception {
   final String message;
@@ -180,16 +181,19 @@ class SemesterInspectionService {
     );
 
     if (res.statusCode != 200 || res.data is! Map) {
-      final msg = res.data is Map ? res.data["message"]?.toString() : null;
       throw SemesterInspectionException(
-        msg ?? "Could not save inspection.",
+        ApiErrors.failureMessage(
+          res.data,
+          statusCode: res.statusCode,
+          fallback: "Could not save inspection.",
+        ),
         statusCode: res.statusCode,
       );
     }
 
     final data = res.data as Map;
     return (
-      message: data["message"]?.toString() ?? "Inspection saved.",
+      message: ApiErrors.messageFrom(data) ?? "Inspection saved.",
       progress: SemesterCampaignProgress.fromJson(
         data["progress"] is Map
             ? Map<String, dynamic>.from(data["progress"] as Map)

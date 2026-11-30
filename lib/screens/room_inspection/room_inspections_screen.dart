@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 
 import '../../models/room_inspection.dart';
 import '../../services/room_inspection_service.dart';
+import '../../utils/input_limits.dart';
 import 'room_inspect_screen.dart';
 
 class RoomInspectionsScreen extends StatefulWidget {
@@ -201,6 +202,16 @@ class _RoomInspectionsScreenState extends State<RoomInspectionsScreen> {
                           child: InkWell(
                             borderRadius: BorderRadius.circular(16),
                             onTap: () async {
+                              if (!s.canInspect) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      "This room inspection is already completed.",
+                                    ),
+                                  ),
+                                );
+                                return;
+                              }
                               final saved = await Navigator.push<bool>(
                                 context,
                                 MaterialPageRoute(
@@ -324,6 +335,17 @@ class _SearchField extends StatelessWidget {
             child: TextField(
               controller: controller,
               textInputAction: TextInputAction.search,
+              maxLength: InputLimits.search,
+              inputFormatters: [
+                LengthLimitingTextInputFormatter(InputLimits.search),
+              ],
+              buildCounter: (
+                context, {
+                required currentLength,
+                required isFocused,
+                maxLength,
+              }) =>
+                  null,
               onChanged: (_) => onChanged(),
               onSubmitted: onSubmitted,
               style: const TextStyle(
