@@ -17,7 +17,6 @@ class _EditEquipmentScreenState extends State<EditEquipmentScreen> {
   static const _ink = Color(0xFF111827);
   static const _muted = Color(0xFF9CA3AF);
   static const _page = Color(0xFFF3F4F6);
-  static const _soft = Color(0xFFF3F4F6);
   static const _blue = Color(0xFF0025CC);
   static const _border = Color(0xFFE5E7EB);
 
@@ -46,14 +45,20 @@ class _EditEquipmentScreenState extends State<EditEquipmentScreen> {
   void initState() {
     super.initState();
     final e = widget.equipment;
-    _assetTag = TextEditingController(text: _clean(e.assetTag));
+    _assetTag = TextEditingController(
+      text: normalizeEquipmentAssetTag(e.assetTag),
+    );
     _brand = TextEditingController(text: _clean(e.brand));
     _model = TextEditingController(text: _clean(e.model));
     _serial = TextEditingController(text: _clean(e.serial));
     _location = TextEditingController();
-    _condition = _initial(e.condition, _conditions, EquipmentConditions.good);
+    _condition = _initial(
+      EquipmentConditions.normalize(e.condition),
+      _conditions,
+      EquipmentConditions.good,
+    );
     _inventoryStatus = _initial(
-      e.status,
+      EquipmentInventoryStatuses.normalize(e.status),
       _inventoryStatuses,
       EquipmentInventoryStatuses.active,
     );
@@ -73,19 +78,20 @@ class _EditEquipmentScreenState extends State<EditEquipmentScreen> {
     setState(() => _saving = true);
 
     try {
+      final loc = _location.text.trim();
       final res = await _service.updateEquipment(
         id: widget.equipment.id,
-        assetTag: _assetTag.text.trim(),
+        assetTag: normalizeEquipmentAssetTag(_assetTag.text),
         brandName: _brand.text.trim(),
         model: _model.text.trim(),
         serialNumber: _serial.text.trim(),
         conditionStatus: _condition,
         inventoryStatus: _inventoryStatus,
-        currentLocation: _location.text.trim(),
+        currentLocation: loc.isEmpty ? null : loc,
       );
 
-      final ok = res.statusCode == 200 ||
-          (res.data is Map && res.data["success"] == true);
+      final ok = res.statusCode == 200 &&
+          (res.data is! Map || res.data["success"] != false);
 
       if (!ok) {
         if (!mounted) return;
@@ -196,7 +202,7 @@ class _EditEquipmentScreenState extends State<EditEquipmentScreen> {
                       ),
                     ),
                     const SizedBox(height: 22),
-                    _field("Asset Tag", _assetTag, "e.g. AC-2024-014"),
+                    _field("Asset Tag", _assetTag, "e.g. CEQ-KEYBOARD-00005"),
                     _field("Brand", _brand, "e.g. Panasonic"),
                     _field("Model", _model, "e.g. CS-XN12"),
                     _field("Serial Number", _serial, "e.g. SN-88213-KX"),
@@ -212,6 +218,7 @@ class _EditEquipmentScreenState extends State<EditEquipmentScreen> {
                       _conditions,
                       _condition,
                       (v) => setState(() => _condition = v),
+                      toneFor: EquipmentBadgeTone.forCondition,
                     ),
                     const SizedBox(height: 22),
                     _sectionLabel("Status"),
@@ -220,6 +227,8 @@ class _EditEquipmentScreenState extends State<EditEquipmentScreen> {
                       _inventoryStatuses,
                       _inventoryStatus,
                       (v) => setState(() => _inventoryStatus = v),
+                      toneFor: EquipmentBadgeTone.forInventoryStatus,
+                      labelFor: EquipmentInventoryStatuses.label,
                     ),
                   ],
                 ),
@@ -322,32 +331,44 @@ class _EditEquipmentScreenState extends State<EditEquipmentScreen> {
   Widget _pillChoices(
     List<String> options,
     String selected,
-    ValueChanged<String> onChanged,
-  ) {
+    ValueChanged<String> onChanged, {
+    required EquipmentBadgeTone Function(String) toneFor,
+    String Function(String)? labelFor,
+  }) {
     return Wrap(
       spacing: 8,
       runSpacing: 8,
       children: [
         for (final option in options)
-          GestureDetector(
-            onTap: () => onChanged(option),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 160),
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: selected == option ? _blue : _soft,
-                borderRadius: BorderRadius.circular(22),
-              ),
-              child: Text(
-                option,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: selected == option ? Colors.white : _ink,
+          Builder(
+            builder: (context) {
+              final isSelected = selected == option;
+              final tone = toneFor(option);
+              final label = labelFor != null ? labelFor(option) : option;
+              return GestureDetector(
+                onTap: () => onChanged(option),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: isSelected ? tone.foreground : tone.background,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(
+                      color: isSelected ? tone.foreground : tone.border,
+                    ),
+                  ),
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: isSelected ? Colors.white : tone.foreground,
+                    ),
+                  ),
                 ),
-              ),
-            ),
+              );
+            },
           ),
       ],
     );

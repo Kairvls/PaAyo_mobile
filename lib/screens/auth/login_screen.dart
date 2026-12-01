@@ -236,7 +236,11 @@ class _LoginScreenState extends State<LoginScreen> {
           loginHint: hasSavedAccount ? savedUpn : null,
         );
       } catch (e) {
-        if (hasSavedAccount) {
+        final msg = e.toString().toLowerCase();
+        final cancelled = msg.contains("cancel") ||
+            msg.contains("user_canceled") ||
+            msg.contains("dismiss");
+        if (hasSavedAccount && !cancelled) {
           result = await microsoft.signIn();
         } else {
           rethrow;
@@ -330,7 +334,7 @@ class _LoginScreenState extends State<LoginScreen> {
     } else {
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(
-          builder: (_) => const HomeScreen(initialPage: 1),
+          builder: (_) => const HomeScreen(initialPage: 2),
         ),
       );
     }

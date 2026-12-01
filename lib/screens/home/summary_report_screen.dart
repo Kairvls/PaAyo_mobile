@@ -179,10 +179,22 @@ class _SummaryReportScreenState extends State<SummaryReportScreen> {
   Widget build(BuildContext context) {
     final recent = widget.recent;
     final body = recent == null
-        ? const Center(
+        ? Center(
             child: Padding(
-              padding: EdgeInsets.all(40),
-              child: CircularProgressIndicator(strokeWidth: 2.5),
+              padding: const EdgeInsets.all(40),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const CircularProgressIndicator(strokeWidth: 2.5),
+                  if (widget.onRefresh != null) ...[
+                    const SizedBox(height: 16),
+                    TextButton(
+                      onPressed: widget.onRefresh,
+                      child: const Text("Tap to retry"),
+                    ),
+                  ],
+                ],
+              ),
             ),
           )
         : _buildContent(recent);

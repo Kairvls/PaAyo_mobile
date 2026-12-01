@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_native_splash/flutter_native_splash.dart';
 
 import 'theme/app_theme.dart';
@@ -22,6 +23,8 @@ import 'widgets/teacher_flow_switcher.dart';
 
 void main() {
   final widgetsBinding = WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  SystemChrome.setSystemUIOverlayStyle(AppTheme.systemOverlayStyle);
   // Keep native splash up until Flutter splash is ready to crossfade.
   FlutterNativeSplash.preserve(widgetsBinding: widgetsBinding);
   runApp(const PaAyoMobile());
@@ -36,6 +39,10 @@ class PaAyoMobile extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: "PaAyo",
       theme: AppTheme.lightTheme,
+      builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+        value: AppTheme.systemOverlayStyle,
+        child: child ?? const SizedBox.shrink(),
+      ),
       initialRoute: '/',
       routes: {
         '/': (_) => const SplashScreen(),

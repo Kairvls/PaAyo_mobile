@@ -10,6 +10,7 @@ import '../../models/equipment.dart';
 import '../../services/maintenance_service.dart';
 import '../../utils/api_errors.dart';
 import '../../utils/input_limits.dart';
+import '../../utils/report_status.dart';
 
 class RecordMaintenanceScreen extends StatefulWidget {
   final Equipment equipment;
@@ -100,10 +101,12 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
     if (source == null) return;
 
     final picked = await _picker.pickImage(source: source, imageQuality: 70);
+    if (!mounted) return;
     if (picked != null) setState(() => _proof = File(picked.path));
   }
 
   Future<void> _save() async {
+    if (_saving) return;
     if (_findings.text.trim().isEmpty) {
       _snack("Please describe your findings.");
       return;
@@ -117,14 +120,16 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
       return;
     }
 
+    setState(() => _saving = true);
+
     final personnelIdStr = await _storage.read(key: "user_id");
+    if (!mounted) return;
     final personnelId = int.tryParse(personnelIdStr ?? "");
     if (personnelId == null) {
+      setState(() => _saving = false);
       _snack("Your session is missing an account ID. Please sign in again.");
       return;
     }
-
-    setState(() => _saving = true);
 
     try {
       final Response res;
@@ -149,9 +154,8 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
         );
       }
 
-      final ok = res.statusCode == 200 ||
-          res.statusCode == 201 ||
-          (res.data is Map && res.data["success"] == true);
+      final statusOk = res.statusCode == 200 || res.statusCode == 201;
+      final ok = statusOk && (res.data is! Map || res.data["success"] != false);
 
       if (!mounted) return;
       setState(() => _saving = false);
@@ -184,7 +188,7 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
           content: Text(
             _isCompleting
                 ? "Schedule advanced for ${widget.equipment.name}."
-                : "$_status record saved for ${widget.equipment.name}.",
+                : "${ReportStatuses.label(_status)} record saved for ${widget.equipment.name}.",
             textAlign: TextAlign.center,
           ),
           actions: [
@@ -579,7 +583,7 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
                 borderRadius: BorderRadius.circular(22),
               ),
               child: Text(
-                option,
+                ReportStatuses.label(option),
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w700,

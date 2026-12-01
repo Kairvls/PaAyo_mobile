@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -8,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/equipment.dart';
 import '../../services/maintenance_service.dart';
 import '../../services/role_session.dart';
+import '../../theme/app_theme.dart';
 import '../../utils/equipment_icon.dart';
 import '../../widgets/product_list_row.dart';
 import '../../widgets/chart_tooltip.dart';
@@ -104,8 +106,10 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
   int _tabIndex = 0;
   /// 0 = Needs attention, 1 = Recent fixes
   int _activitySegment = 0;
-  String _overviewRange = "Month";
-  String _recentRange = "Month";
+  String _overviewRange = "This Month";
+  DateTimeRange? _overviewCustomRange;
+  String _recentRange = "This Month";
+  DateTimeRange? _recentCustomRange;
 
   @override
   void initState() {
@@ -299,7 +303,7 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
     final overdue = recent?.overdueSchedules ?? 0;
     final dueSoon = recent?.dueSoonSchedulesCount ?? 0;
     if (overdue > 0) {
-      return "You have $overdue overdue schedule${overdue == 1 ? '' : 's'}. Prioritize those units when you're on campus.";
+      return "You have $overdue overdue maintenance schedule${overdue == 1 ? '' : 's'}. Prioritize those units when you're on campus.";
     }
     if (dueSoon > 0) {
       return "$dueSoon unit${dueSoon == 1 ? '' : 's'} due soon. A quick scan keeps maintenance ahead of schedule.";
@@ -507,38 +511,41 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: _bg,
-      floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => _pushAndKeepSearchClosed(
-          Navigator.pushNamed(context, "/scanner"),
-        ),
-        backgroundColor: _blue,
-        elevation: 4,
-        shape: const CircleBorder(),
-        child: const Icon(Icons.qr_code_scanner_rounded, color: Colors.white),
-      ),
-      bottomNavigationBar: _BottomBar(
-        currentIndex: _tabIndex,
-        onHome: () => _selectTab(0),
-        onEquipment: () => _selectTab(1),
-        onSchedule: () => _selectTab(2),
-        onSummary: () => _selectTab(3),
-      ),
-      body: IndexedStack(
-        index: _tabIndex,
-        children: [
-          _buildHomeTab(),
-          const EquipmentScreen(embedded: true),
-          const ScheduleScreen(embedded: true),
-          SummaryReportScreen(
-            recent: _cachedRecent,
-            embedded: true,
-            onRefresh: _refreshRecent,
-            pushAndKeepSearchClosed: _pushAndKeepSearchClosed,
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: AppTheme.systemOverlayStyle,
+      child: Scaffold(
+        backgroundColor: _bg,
+        floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
+        floatingActionButton: FloatingActionButton(
+          onPressed: () => _pushAndKeepSearchClosed(
+            Navigator.pushNamed(context, "/scanner"),
           ),
-        ],
+          backgroundColor: _blue,
+          elevation: 4,
+          shape: const CircleBorder(),
+          child: const Icon(Icons.qr_code_scanner_rounded, color: Colors.white),
+        ),
+        bottomNavigationBar: _BottomBar(
+          currentIndex: _tabIndex,
+          onHome: () => _selectTab(0),
+          onEquipment: () => _selectTab(1),
+          onSchedule: () => _selectTab(2),
+          onSummary: () => _selectTab(3),
+        ),
+        body: IndexedStack(
+          index: _tabIndex,
+          children: [
+            _buildHomeTab(),
+            const EquipmentScreen(embedded: true),
+            const ScheduleScreen(embedded: true),
+            SummaryReportScreen(
+              recent: _cachedRecent,
+              embedded: true,
+              onRefresh: _refreshRecent,
+              pushAndKeepSearchClosed: _pushAndKeepSearchClosed,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -618,8 +625,13 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
           );
         }
 
-        final history = _filterHistoryByRange(recent.recentHistory, _recentRange);
+        final history = _filterHistoryByRange(
+          recent.recentHistory,
+          _recentRange,
+          customRange: _recentCustomRange,
+        );
         final chart = _overviewSeries(recent);
+        final rangeFmt = DateFormat("MMM d, yyyy");
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -631,22 +643,41 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Expanded(
-                    child: Text(
-                      "Maintenance Overview",
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: _ink,
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          "Maintenance Overview",
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            color: _ink,
+                          ),
+                        ),
                       ),
+                      _MonthDropdown(
+                        value: _overviewRange,
+                        onTap: () => _pickRange(isOverview: true),
+                      ),
+                      const SizedBox(width: 8),
+                      _CalendarRangeIconButton(
+                        active: _overviewCustomRange != null,
+                        onTap: () => _pickCustomRange(isOverview: true),
+                      ),
+                    ],
+                  ),
+                  if (_overviewCustomRange != null) ...[
+                    const SizedBox(height: 8),
+                    _DateRangeBadge(
+                      label:
+                          "${rangeFmt.format(_overviewCustomRange!.start)} – ${rangeFmt.format(_overviewCustomRange!.end)}",
+                      onClear: () =>
+                          setState(() => _overviewCustomRange = null),
                     ),
-                  ),
-                  _MonthDropdown(
-                    value: _overviewRange,
-                    onTap: () => _pickRange(isOverview: true),
-                  ),
+                  ],
                 ],
               ),
             ),
@@ -665,22 +696,41 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 22, 20, 0),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Expanded(
-                    child: Text(
-                      "Recent Activity",
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: _ink,
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          "Recent Activity",
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            color: _ink,
+                          ),
+                        ),
                       ),
+                      _MonthDropdown(
+                        value: _recentRange,
+                        onTap: () => _pickRange(isOverview: false),
+                      ),
+                      const SizedBox(width: 8),
+                      _CalendarRangeIconButton(
+                        active: _recentCustomRange != null,
+                        onTap: () => _pickCustomRange(isOverview: false),
+                      ),
+                    ],
+                  ),
+                  if (_recentCustomRange != null) ...[
+                    const SizedBox(height: 8),
+                    _DateRangeBadge(
+                      label:
+                          "${rangeFmt.format(_recentCustomRange!.start)} – ${rangeFmt.format(_recentCustomRange!.end)}",
+                      onClear: () =>
+                          setState(() => _recentCustomRange = null),
                     ),
-                  ),
-                  _MonthDropdown(
-                    value: _recentRange,
-                    onTap: () => _pickRange(isOverview: false),
-                  ),
+                  ],
                 ],
               ),
             ),
@@ -713,6 +763,8 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
 
   Future<void> _pickRange({required bool isOverview}) async {
     final current = isOverview ? _overviewRange : _recentRange;
+    final hasCustom =
+        isOverview ? _overviewCustomRange != null : _recentCustomRange != null;
     final chosen = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: Colors.white,
@@ -724,14 +776,21 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              for (final option in ["Month", "Week", "Today"])
+              const SizedBox(height: 8),
+              for (final option in [
+                "Today",
+                "This Week",
+                "This Month",
+                "This Year",
+              ])
                 ListTile(
                   title: Text(option),
-                  trailing: current == option
+                  trailing: !hasCustom && current == option
                       ? const Icon(Icons.check_rounded, color: _blue)
                       : null,
                   onTap: () => Navigator.pop(context, option),
                 ),
+              const SizedBox(height: 8),
             ],
           ),
         );
@@ -741,24 +800,81 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
     setState(() {
       if (isOverview) {
         _overviewRange = chosen;
+        _overviewCustomRange = null;
       } else {
         _recentRange = chosen;
+        _recentCustomRange = null;
+      }
+    });
+  }
+
+  Future<void> _pickCustomRange({required bool isOverview}) async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final existing = isOverview ? _overviewCustomRange : _recentCustomRange;
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(now.year - 5),
+      lastDate: DateTime(now.year + 5),
+      initialDateRange: existing ??
+          DateTimeRange(
+            start: today.subtract(const Duration(days: 30)),
+            end: today,
+          ),
+      builder: (context, child) => Theme(
+        data: Theme.of(context).copyWith(
+          colorScheme: const ColorScheme.light(
+            primary: _blue,
+            onPrimary: Colors.white,
+            surface: Colors.white,
+            onSurface: _ink,
+          ),
+        ),
+        child: child!,
+      ),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      if (isOverview) {
+        _overviewCustomRange = picked;
+      } else {
+        _recentCustomRange = picked;
       }
     });
   }
 
   List<MaintenanceRecord> _filterHistoryByRange(
     List<MaintenanceRecord> all,
-    String range,
-  ) {
+    String range, {
+    DateTimeRange? customRange,
+  }) {
+    if (customRange != null) {
+      final start = DateTime(
+        customRange.start.year,
+        customRange.start.month,
+        customRange.start.day,
+      );
+      final end = DateTime(
+        customRange.end.year,
+        customRange.end.month,
+        customRange.end.day,
+      );
+      return all.where((r) {
+        final d = DateTime(r.date.year, r.date.month, r.date.day);
+        return !d.isBefore(start) && !d.isAfter(end);
+      }).toList();
+    }
+
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     DateTime start;
     switch (range) {
       case "Today":
         start = today;
-      case "Week":
+      case "This Week":
         start = today.subtract(const Duration(days: 6));
+      case "This Year":
+        start = DateTime(today.year, 1, 1);
       default:
         start = DateTime(today.year, today.month - 1, today.day);
     }
@@ -774,66 +890,83 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
     final overdue = <double>[];
     final dueSoon = <double>[];
     final now = DateTime.now();
+    final schedules = [
+      ...recent.dueSoonSchedules,
+      ...recent.upcomingSchedules,
+    ];
 
-    if (_overviewRange == "Today" || _overviewRange == "Week") {
+    void addBucket(DateTime start, DateTime endInclusive, String label) {
+      labels.add(label);
+      var o = 0;
+      var d = 0;
+      for (final s in schedules) {
+        if (s.nextDate == null) continue;
+        final nd = DateTime(
+          s.nextDate!.year,
+          s.nextDate!.month,
+          s.nextDate!.day,
+        );
+        if (nd.isBefore(start) || nd.isAfter(endInclusive)) continue;
+        if (s.isOverdue) {
+          o++;
+        } else {
+          d++;
+        }
+      }
+      for (final r in recent.recentHistory) {
+        final rd = DateTime(r.date.year, r.date.month, r.date.day);
+        if (!rd.isBefore(start) && !rd.isAfter(endInclusive)) d++;
+      }
+      overdue.add(o.toDouble());
+      dueSoon.add(d.toDouble());
+    }
+
+    if (_overviewCustomRange != null) {
+      final start = DateTime(
+        _overviewCustomRange!.start.year,
+        _overviewCustomRange!.start.month,
+        _overviewCustomRange!.start.day,
+      );
+      final end = DateTime(
+        _overviewCustomRange!.end.year,
+        _overviewCustomRange!.end.month,
+        _overviewCustomRange!.end.day,
+      );
+      final totalDays = end.difference(start).inDays + 1;
+      if (totalDays <= 7) {
+        for (var i = 0; i < totalDays; i++) {
+          final day = start.add(Duration(days: i));
+          addBucket(day, day, DateFormat("M/d").format(day));
+        }
+      } else {
+        const bucketCount = 6;
+        final step = (totalDays / bucketCount).ceil();
+        for (var b = 0; b < bucketCount; b++) {
+          final bStart = start.add(Duration(days: b * step));
+          if (bStart.isAfter(end)) break;
+          final rawEnd = start.add(Duration(days: (b + 1) * step - 1));
+          final bEnd = rawEnd.isAfter(end) ? end : rawEnd;
+          addBucket(bStart, bEnd, DateFormat("M/d").format(bStart));
+        }
+      }
+    } else if (_overviewRange == "Today" || _overviewRange == "This Week") {
       final days = _overviewRange == "Today" ? 1 : 7;
+      final today = DateTime(now.year, now.month, now.day);
       for (var i = days - 1; i >= 0; i--) {
-        final day = DateTime(now.year, now.month, now.day)
-            .subtract(Duration(days: i));
-        labels.add(DateFormat("E").format(day).substring(0, 1));
-        var o = 0;
-        var d = 0;
-        for (final s in [
-          ...recent.dueSoonSchedules,
-          ...recent.upcomingSchedules,
-        ]) {
-          if (s.nextDate == null) continue;
-          final nd = DateTime(
-            s.nextDate!.year,
-            s.nextDate!.month,
-            s.nextDate!.day,
-          );
-          if (nd != day) continue;
-          if (s.isOverdue) {
-            o++;
-          } else if (s.isDueSoon) {
-            d++;
-          }
-        }
-        // Also count history fixes as activity for dueSoon series secondary.
-        for (final r in recent.recentHistory) {
-          final rd = DateTime(r.date.year, r.date.month, r.date.day);
-          if (rd == day) d++;
-        }
-        overdue.add(o.toDouble());
-        dueSoon.add(d.toDouble());
+        final day = today.subtract(Duration(days: i));
+        addBucket(day, day, DateFormat("E").format(day).substring(0, 1));
+      }
+    } else if (_overviewRange == "This Year") {
+      for (var month = 1; month <= 12; month++) {
+        final mStart = DateTime(now.year, month, 1);
+        final mEnd = DateTime(now.year, month + 1, 0);
+        addBucket(mStart, mEnd, DateFormat("MMM").format(mStart).substring(0, 1));
       }
     } else {
       for (var m = 6; m >= 0; m--) {
-        final month = DateTime(now.year, now.month - m, 1);
-        labels.add(DateFormat("MMM").format(month));
-        final next = DateTime(month.year, month.month + 1, 1);
-        var o = 0;
-        var d = 0;
-        for (final s in [
-          ...recent.dueSoonSchedules,
-          ...recent.upcomingSchedules,
-        ]) {
-          if (s.nextDate == null) continue;
-          final nd = s.nextDate!;
-          if (nd.isBefore(month) || !nd.isBefore(next)) continue;
-          if (s.isOverdue) {
-            o++;
-          } else {
-            d++;
-          }
-        }
-        for (final r in recent.recentHistory) {
-          final rd = r.date;
-          if (!rd.isBefore(month) && rd.isBefore(next)) d++;
-        }
-        overdue.add(o.toDouble());
-        dueSoon.add(d.toDouble());
+        final mStart = DateTime(now.year, now.month - m, 1);
+        final mEnd = DateTime(mStart.year, mStart.month + 1, 0);
+        addBucket(mStart, mEnd, DateFormat("MMM").format(mStart));
       }
     }
     return (labels: labels, overdue: overdue, dueSoon: dueSoon);
@@ -1477,12 +1610,12 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
                   width: 52,
                   height: 52,
                   decoration: const BoxDecoration(
-                    color: Color(0xFFEAF1FF),
+                    color: Color(0xFFFEF2F2),
                     shape: BoxShape.circle,
                   ),
                   child: const Icon(
                     Icons.logout_rounded,
-                    color: Color(0xFF2563EB),
+                    color: Color(0xFFDC2626),
                     size: 24,
                   ),
                 ),
@@ -1515,8 +1648,7 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
                   child: FilledButton(
                     onPressed: () => Navigator.pop(ctx, true),
                     style: FilledButton.styleFrom(
-                      // Same blue as Continue with Microsoft / PaAyo mark.
-                      backgroundColor: const Color(0xFF002784),
+                      backgroundColor: const Color(0xFFDC2626),
                       foregroundColor: Colors.white,
                       elevation: 0,
                       shape: RoundedRectangleBorder(
@@ -2389,6 +2521,87 @@ class _BottomItem extends StatelessWidget {
   }
 }
 
+class _CalendarRangeIconButton extends StatelessWidget {
+  final bool active;
+  final VoidCallback onTap;
+
+  const _CalendarRangeIconButton({
+    required this.active,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    const blue = Color(0xFF0025CC);
+    return Tooltip(
+      message: "Filter by date range",
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: active ? blue : Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: active ? blue : const Color(0xFFE5E7EB),
+            ),
+          ),
+          child: Icon(
+            Icons.date_range_rounded,
+            size: 18,
+            color: active ? Colors.white : const Color(0xFF111827),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DateRangeBadge extends StatelessWidget {
+  final String label;
+  final VoidCallback onClear;
+
+  const _DateRangeBadge({
+    required this.label,
+    required this.onClear,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    const blue = Color(0xFF0025CC);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF0F4FF),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: const Color(0xFFBFDBFE)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.calendar_today_rounded, size: 13, color: blue),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: blue,
+            ),
+          ),
+          const SizedBox(width: 6),
+          GestureDetector(
+            onTap: onClear,
+            child: const Icon(Icons.close_rounded, size: 15, color: blue),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _MonthDropdown extends StatelessWidget {
   final String value;
   final VoidCallback onTap;
@@ -2549,6 +2762,16 @@ class _HomeAreaLineChart extends StatefulWidget {
 class _HomeAreaLineChartState extends State<_HomeAreaLineChart> {
   int? _focus;
 
+  @override
+  void didUpdateWidget(covariant _HomeAreaLineChart oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_focus != null &&
+        (_focus! >= widget.labels.length ||
+            oldWidget.labels.length != widget.labels.length)) {
+      _focus = null;
+    }
+  }
+
   void _setFocus(Offset local, double width) {
     if (widget.labels.isEmpty || width <= 0) return;
     final i = chartNearestIndex(local.dx, width, widget.labels.length);
@@ -2560,16 +2783,20 @@ class _HomeAreaLineChartState extends State<_HomeAreaLineChart> {
     final peak = [...widget.seriesA, ...widget.seriesB]
         .fold<double>(0, (m, v) => math.max(m, v));
     final maxV = peak <= 0 ? 4.0 : peak * 1.25;
+    final activeFocus =
+        (_focus != null && _focus! >= 0 && _focus! < widget.labels.length)
+            ? _focus
+            : null;
 
     return Column(
       children: [
         Expanded(
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final focusX = _focus == null || widget.labels.length <= 1
+              final focusX = activeFocus == null || widget.labels.length <= 1
                   ? null
                   : constraints.maxWidth *
-                      (_focus! / (widget.labels.length - 1));
+                      (activeFocus / (widget.labels.length - 1));
               return TapRegion(
                 onTapOutside: (_) {
                   if (_focus != null) setState(() => _focus = null);
@@ -2591,12 +2818,12 @@ class _HomeAreaLineChartState extends State<_HomeAreaLineChart> {
                           colorA: widget.colorA,
                           colorB: widget.colorB,
                           peak: maxV,
-                          focusIndex: _focus,
+                          focusIndex: activeFocus,
                           labelCount: widget.labels.length,
                         ),
                       ),
                     ),
-                    if (_focus != null && focusX != null)
+                    if (activeFocus != null && focusX != null)
                       Positioned(
                         left: (focusX - 70).clamp(
                           0.0,
@@ -2604,14 +2831,14 @@ class _HomeAreaLineChartState extends State<_HomeAreaLineChart> {
                         ),
                         top: 8,
                         child: ChartTooltipBubble(
-                          title: widget.labels[_focus!],
+                          title: widget.labels[activeFocus],
                           rows: [
                             ChartTooltipRow(
                               color: widget.colorA,
                               label: "Due soon",
                               value: chartFmtValue(
-                                _focus! < widget.seriesA.length
-                                    ? widget.seriesA[_focus!]
+                                activeFocus < widget.seriesA.length
+                                    ? widget.seriesA[activeFocus]
                                     : 0,
                               ),
                             ),
@@ -2619,8 +2846,8 @@ class _HomeAreaLineChartState extends State<_HomeAreaLineChart> {
                               color: widget.colorB,
                               label: "Overdue",
                               value: chartFmtValue(
-                                _focus! < widget.seriesB.length
-                                    ? widget.seriesB[_focus!]
+                                activeFocus < widget.seriesB.length
+                                    ? widget.seriesB[activeFocus]
                                     : 0,
                               ),
                             ),

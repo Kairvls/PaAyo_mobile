@@ -5,6 +5,7 @@ import '../../models/computer_set_scan.dart';
 import '../../models/equipment.dart';
 import '../../services/maintenance_service.dart';
 import '../../services/semester_inspection_service.dart';
+import '../../utils/equipment_status.dart';
 import '../../widgets/computer_set_member_sheet.dart';
 import '../equipment/equipment_profile_screen.dart';
 import '../history/equipment_history_screen.dart';
@@ -42,12 +43,7 @@ class QRScannerScreen extends StatefulWidget {
     this.expectedQr,
     this.onCodeScanned,
     this.hint,
-    this.conditions = const [
-      "OK",
-      "Malfunctioning",
-      "Defective",
-      "Destroyed",
-    ],
+    this.conditions = EquipmentConditions.inspectable,
   });
 
   @override
@@ -154,6 +150,7 @@ class _QRScannerScreenState extends State<QRScannerScreen>
         final picked = await showComputerSetMemberPicker(
           context: context,
           computerSet: resolved.computerSet,
+          enforceReportable: false,
         );
         if (!mounted) return;
         if (picked == null) {
@@ -233,7 +230,14 @@ class _QRScannerScreenState extends State<QRScannerScreen>
   }
 
   Future<void> _handlePickScan(String code) async {
-    final error = await widget.onCodeScanned!(code);
+    String? error;
+    try {
+      error = await widget.onCodeScanned!(code);
+    } catch (_) {
+      if (!mounted) return;
+      await _resumeWithMessage("Couldn't process that QR code. Try again.");
+      return;
+    }
     if (!mounted) return;
 
     if (error != null) {

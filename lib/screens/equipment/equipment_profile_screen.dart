@@ -5,6 +5,8 @@ import 'package:intl/intl.dart';
 import '../../models/equipment.dart';
 import '../../models/equipment_full_profile.dart';
 import '../../services/maintenance_service.dart';
+import '../../utils/date_formatters.dart';
+import '../../utils/equipment_status.dart';
 import '../../widgets/equipment_full_profile_view.dart';
 import '../history/equipment_history_screen.dart';
 import '../maintenance/record_maintenance_screen.dart';
@@ -48,14 +50,8 @@ class _EquipmentProfileScreenState extends State<EquipmentProfileScreen> {
     });
   }
 
-  Color get _statusColor {
-    final s = _equipment.status.toLowerCase();
-    if (s.contains("dispose")) return const Color(0xFFEF4444);
-    if (s.contains("replace")) return const Color(0xFFEA580C);
-    if (s.contains("maintenance")) return _accent;
-    if (s.contains("borrow")) return const Color(0xFF38BDF8);
-    return const Color(0xFF22C55E);
-  }
+  EquipmentBadgeTone get _statusTone =>
+      EquipmentBadgeTone.forInventoryStatus(_equipment.status);
 
   Color _scheduleColor(MaintenanceSchedule s) {
     if (s.isOverdue) return const Color(0xFFEF4444);
@@ -275,40 +271,53 @@ class _EquipmentProfileScreenState extends State<EquipmentProfileScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Title + status — first glance
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          // Title + condition & status — first glance
+          const Text(
+            "Equipment",
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: _muted,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            _equipment.name,
+            style: const TextStyle(
+              fontSize: 24,
+              fontWeight: FontWeight.w800,
+              color: _ink,
+              height: 1.15,
+              letterSpacing: -0.5,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      "Equipment",
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: _muted,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _equipment.name,
-                      style: const TextStyle(
-                        fontSize: 24,
-                        fontWeight: FontWeight.w800,
-                        color: _ink,
-                        height: 1.15,
-                        letterSpacing: -0.5,
-                      ),
-                    ),
-                  ],
+              if (EquipmentConditions.normalize(_equipment.condition)
+                      .isNotEmpty &&
+                  _equipment.condition != "—")
+                Builder(
+                  builder: (context) {
+                    final cond =
+                        EquipmentConditions.normalize(_equipment.condition);
+                    final condTone = EquipmentBadgeTone.forCondition(cond);
+                    return _StatusChip(
+                      label: cond,
+                      color: condTone.foreground,
+                      backgroundColor: condTone.background,
+                      borderColor: condTone.border,
+                      showDot: true,
+                    );
+                  },
                 ),
-              ),
-              const SizedBox(width: 10),
               _StatusChip(
-                label: _equipment.status,
-                color: _statusColor,
+                label: EquipmentInventoryStatuses.label(_equipment.status),
+                color: _statusTone.foreground,
+                backgroundColor: _statusTone.background,
+                borderColor: _statusTone.border,
               ),
             ],
           ),
@@ -641,8 +650,14 @@ class _EquipmentProfileScreenState extends State<EquipmentProfileScreen> {
         _Kv(label: "Location", value: _equipment.room),
         _Kv(label: "Classification", value: _equipment.category),
         _Kv(label: "Condition", value: _equipment.condition),
-        _Kv(label: "Status", value: _equipment.status),
-        _Kv(label: "Warranty", value: _equipment.warranty),
+        _Kv(
+          label: "Status",
+          value: EquipmentInventoryStatuses.label(_equipment.status),
+        ),
+        _Kv(
+          label: "Warranty",
+          value: AppDateFormat.formatRaw(_equipment.warranty),
+        ),
       ],
     );
   }
@@ -778,34 +793,55 @@ class _CircleButton extends StatelessWidget {
 class _StatusChip extends StatelessWidget {
   final String label;
   final Color color;
+  final Color? backgroundColor;
+  final Color? borderColor;
   final bool compact;
+  final bool showDot;
 
   const _StatusChip({
     required this.label,
     required this.color,
+    this.backgroundColor,
+    this.borderColor,
     this.compact = false,
+    this.showDot = false,
   });
 
   @override
   Widget build(BuildContext context) {
+    final fg = color == const Color(0xFFFFF200)
+        ? const Color(0xFF92400E)
+        : color;
     return Container(
       padding: EdgeInsets.symmetric(
         horizontal: compact ? 8 : 10,
-        vertical: compact ? 4 : 6,
+        vertical: compact ? 4 : 5,
       ),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.16),
+        color: backgroundColor ?? color.withValues(alpha: 0.16),
         borderRadius: BorderRadius.circular(20),
+        border: borderColor != null ? Border.all(color: borderColor!) : null,
       ),
-      child: Text(
-        label,
-        style: TextStyle(
-          color: color == const Color(0xFFFFF200)
-              ? const Color(0xFF92400E)
-              : color,
-          fontSize: compact ? 11 : 12,
-          fontWeight: FontWeight.w800,
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (showDot) ...[
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(color: fg, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 6),
+          ],
+          Text(
+            label,
+            style: TextStyle(
+              color: fg,
+              fontSize: compact ? 11 : 12,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ],
       ),
     );
   }

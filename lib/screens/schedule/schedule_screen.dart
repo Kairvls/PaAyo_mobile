@@ -7,11 +7,14 @@ import 'package:intl/intl.dart';
 import '../../models/equipment.dart';
 import '../../services/maintenance_service.dart';
 import '../../utils/input_limits.dart';
+import '../../widgets/anchored_dropdown.dart';
 import '../../widgets/product_list_row.dart';
 import '../qr/qr_scanner_screen.dart';
 import '../qr/view_details_sheets.dart';
 
-enum _ScheduleRange { monthly, weekly, today }
+enum _ScheduleRange { today, weekly, monthly, yearly }
+
+enum _ScheduleStatusFilter { all, completed, near, overdue }
 
 const _scheduleBlue = Color(0xFF002784);
 const _scheduleAccent = Color(0xFFFFF200);
@@ -35,7 +38,9 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
   final MaintenanceService _service = MaintenanceService();
   final TextEditingController _search = TextEditingController();
   late Future<List<MaintenanceSchedule>> _future;
-  _ScheduleRange _range = _ScheduleRange.weekly;
+  _ScheduleRange _range = _ScheduleRange.monthly;
+  DateTimeRange? _customRange;
+  _ScheduleStatusFilter _statusFilter = _ScheduleStatusFilter.all;
 
   @override
   void initState() {
@@ -82,15 +87,32 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
     });
   }
 
-  String _formatCount(int n) {
-    if (n >= 1000) {
-      final k = n / 1000;
-      return k >= 10 ? "${k.round()}K" : "${k.toStringAsFixed(1)}K";
-    }
-    return n.toString().replaceAllMapped(
-      RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
-      (m) => '${m[1]},',
+  Future<void> _pickDateRange() async {
+    final now = _today;
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(now.year - 5),
+      lastDate: DateTime(now.year + 5),
+      initialDateRange: _customRange ??
+          DateTimeRange(
+            start: now.subtract(const Duration(days: 7)),
+            end: now.add(const Duration(days: 7)),
+          ),
+      builder: (context, child) => Theme(
+        data: Theme.of(context).copyWith(
+          colorScheme: const ColorScheme.light(
+            primary: _scheduleBlue,
+            onPrimary: Colors.white,
+            surface: Colors.white,
+            onSurface: _ink,
+          ),
+        ),
+        child: child!,
+      ),
     );
+    if (picked != null && mounted) {
+      setState(() => _customRange = picked);
+    }
   }
 
   List<MaintenanceSchedule> _listItems(List<MaintenanceSchedule> all) {
@@ -102,21 +124,57 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
 
     DateTime start;
     DateTime end;
-    switch (_range) {
-      case _ScheduleRange.today:
-        start = _today;
-        end = _today;
-      case _ScheduleRange.weekly:
-        start = _today.subtract(const Duration(days: 3));
-        end = _today.add(const Duration(days: 7));
-      case _ScheduleRange.monthly:
-        start = DateTime(_today.year, _today.month - 1, _today.day);
-        end = _today.add(const Duration(days: 30));
+    if (_customRange != null) {
+      start = DateTime(
+        _customRange!.start.year,
+        _customRange!.start.month,
+        _customRange!.start.day,
+      );
+      end = DateTime(
+        _customRange!.end.year,
+        _customRange!.end.month,
+        _customRange!.end.day,
+      );
+    } else {
+      switch (_range) {
+        case _ScheduleRange.today:
+          start = _today;
+          end = _today;
+        case _ScheduleRange.weekly:
+          start = _today.subtract(const Duration(days: 3));
+          end = _today.add(const Duration(days: 7));
+        case _ScheduleRange.monthly:
+          start = DateTime(_today.year, _today.month - 1, _today.day);
+          end = _today.add(const Duration(days: 30));
+        case _ScheduleRange.yearly:
+          start = DateTime(_today.year, 1, 1);
+          end = DateTime(_today.year, 12, 31);
+      }
     }
 
     final filtered = sorted.where((s) {
-      if (s.nextDate == null) return _range == _ScheduleRange.monthly;
-      final d = DateTime(s.nextDate!.year, s.nextDate!.month, s.nextDate!.day);
+      final isCompleted = s.status.toLowerCase().contains("completed");
+      switch (_statusFilter) {
+        case _ScheduleStatusFilter.all:
+          break;
+        case _ScheduleStatusFilter.completed:
+          if (!isCompleted) return false;
+        case _ScheduleStatusFilter.near:
+          if (isCompleted || !s.isDueSoon || s.isOverdue) return false;
+        case _ScheduleStatusFilter.overdue:
+          if (isCompleted || !s.isOverdue) return false;
+      }
+
+      final refDate =
+          _statusFilter == _ScheduleStatusFilter.completed && s.nextDate == null
+              ? s.lastDate
+              : s.nextDate;
+      if (refDate == null) {
+        return _customRange == null &&
+            (_range == _ScheduleRange.monthly ||
+                _range == _ScheduleRange.yearly);
+      }
+      final d = DateTime(refDate.year, refDate.month, refDate.day);
       return !d.isBefore(start) && !d.isAfter(end);
     }).toList();
 
@@ -282,15 +340,6 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
               final dateFmt = DateFormat("MMM d, yyyy");
               final all = snap.data ?? [];
               final items = _listItems(all);
-              final total = items.length;
-              final attention =
-                  items.where((s) => s.isOverdue || s.isDueSoon).length;
-              final dated = items.where((s) => s.nextDate != null).toList();
-              final avg = dated.isEmpty
-                  ? 0
-                  : (dated.map(_daysDelta).fold<int>(0, (a, b) => a + b.abs()) /
-                          dated.length)
-                      .round();
               final bottomPad = widget.embedded ? 100.0 : 28.0;
 
               return RefreshIndicator(
@@ -342,91 +391,225 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
                     ),
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 6),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Row(
                               children: [
-                                const Expanded(
-                                  child: Text(
-                                    "Overview",
-                                    style: TextStyle(
-                                      fontSize: 20,
-                                      fontWeight: FontWeight.w800,
-                                      color: _ink,
-                                      letterSpacing: -0.3,
+                                Expanded(
+                                  child: AnchoredDropdown<_ScheduleRange>(
+                                    icon: Icons.schedule_rounded,
+                                    value: _range,
+                                    active: _customRange == null,
+                                    accentColor: _scheduleBlue,
+                                    maxVisibleItems: 5,
+                                    options: const [
+                                      AnchoredDropdownOption(
+                                        value: _ScheduleRange.today,
+                                        label: "Today",
+                                      ),
+                                      AnchoredDropdownOption(
+                                        value: _ScheduleRange.weekly,
+                                        label: "This Week",
+                                      ),
+                                      AnchoredDropdownOption(
+                                        value: _ScheduleRange.monthly,
+                                        label: "This Month",
+                                      ),
+                                      AnchoredDropdownOption(
+                                        value: _ScheduleRange.yearly,
+                                        label: "This Year",
+                                      ),
+                                    ],
+                                    onChanged: (v) {
+                                      setState(() {
+                                        _range = v;
+                                        _customRange = null;
+                                      });
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Tooltip(
+                                  message: "Filter by date range",
+                                  child: InkWell(
+                                    onTap: _pickDateRange,
+                                    borderRadius: BorderRadius.circular(14),
+                                    child: Container(
+                                      width: 44,
+                                      height: 44,
+                                      decoration: BoxDecoration(
+                                        color: _customRange != null
+                                            ? _scheduleBlue
+                                            : Colors.white,
+                                        borderRadius: BorderRadius.circular(14),
+                                        border: Border.all(
+                                          color: _customRange != null
+                                              ? _scheduleBlue
+                                              : const Color(0xFFE5E7EB),
+                                        ),
+                                      ),
+                                      child: Icon(
+                                        Icons.date_range_rounded,
+                                        size: 20,
+                                        color: _customRange != null
+                                            ? Colors.white
+                                            : _ink,
+                                      ),
                                     ),
                                   ),
                                 ),
-                                _RangeToggle(
-                                  value: _range,
-                                  onChanged: (v) =>
-                                      setState(() => _range = v),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: AnchoredDropdown<_ScheduleStatusFilter>(
+                                    icon: Icons.filter_list_rounded,
+                                    value: _statusFilter,
+                                    active: _statusFilter !=
+                                        _ScheduleStatusFilter.all,
+                                    accentColor: _scheduleBlue,
+                                    maxVisibleItems: 5,
+                                    options: const [
+                                      AnchoredDropdownOption(
+                                        value: _ScheduleStatusFilter.all,
+                                        label: "All Status",
+                                      ),
+                                      AnchoredDropdownOption(
+                                        value: _ScheduleStatusFilter.completed,
+                                        label: "Completed",
+                                      ),
+                                      AnchoredDropdownOption(
+                                        value: _ScheduleStatusFilter.near,
+                                        label: "Near Due",
+                                      ),
+                                      AnchoredDropdownOption(
+                                        value: _ScheduleStatusFilter.overdue,
+                                        label: "Overdue",
+                                      ),
+                                    ],
+                                    onChanged: (v) {
+                                      setState(() => _statusFilter = v);
+                                    },
+                                  ),
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 14),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: _KpiCard(
-                                    icon: Icons.event_note_rounded,
-                                    value: _formatCount(total),
-                                    label: "Total Schedules",
+                            if (_customRange != null) ...[
+                              const SizedBox(height: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF0F4FF),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: const Color(0xFFBFDBFE),
                                   ),
                                 ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: _KpiCard(
-                                    icon: Icons.priority_high_rounded,
-                                    value: attention > 0
-                                        ? _formatCount(attention)
-                                        : _formatCount(avg),
-                                    label: attention > 0
-                                        ? "Need Attention"
-                                        : "Avg. Days",
-                                  ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.calendar_today_rounded,
+                                      size: 13,
+                                      color: _scheduleBlue,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      "${dateFmt.format(_customRange!.start)} – ${dateFmt.format(_customRange!.end)}",
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: _scheduleBlue,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    GestureDetector(
+                                      onTap: () =>
+                                          setState(() => _customRange = null),
+                                      child: const Icon(
+                                        Icons.close_rounded,
+                                        size: 15,
+                                        color: _scheduleBlue,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ],
-                            ),
+                              ),
+                            ],
                           ],
                         ),
                       ),
                     ),
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 22, 20, 8),
-                        child: Text(
-                          switch (_range) {
-                            _ScheduleRange.today => "Due today",
-                            _ScheduleRange.weekly => "This week",
-                            _ScheduleRange.monthly => "This month",
-                          },
-                          style: const TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w800,
-                            color: _ink,
-                            letterSpacing: -0.3,
-                          ),
-                        ),
-                      ),
-                    ),
                     if (items.isEmpty)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(32),
-                            child: Text(
-                              _search.text.trim().isNotEmpty
-                                  ? "No schedules match your search."
-                                  : "No schedules in this range.\nTry Weekly / Monthly, or create one per equipment.",
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                color: _muted,
-                                height: 1.4,
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+                          child: Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 24,
+                              vertical: 34,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF9FAFB),
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(
+                                color: const Color(0xFFEEF0F4),
                               ),
+                            ),
+                            child: Column(
+                              children: [
+                                Container(
+                                  width: 48,
+                                  height: 48,
+                                  decoration: const BoxDecoration(
+                                    color: Color(0xFFEAF2FF),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: const Icon(
+                                    Icons.event_available_rounded,
+                                    color: _scheduleBlue,
+                                    size: 24,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  _search.text.trim().isNotEmpty
+                                      ? "No matching schedules"
+                                      : _customRange != null
+                                          ? "No schedules in selected dates"
+                                          : switch (_range) {
+                                              _ScheduleRange.today =>
+                                                "Nothing due today",
+                                              _ScheduleRange.weekly =>
+                                                "No schedules this week",
+                                              _ScheduleRange.monthly =>
+                                                "No schedules this month",
+                                              _ScheduleRange.yearly =>
+                                                "No schedules this year",
+                                            },
+                                  style: const TextStyle(
+                                    fontSize: 15.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: _ink,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  _search.text.trim().isNotEmpty
+                                      ? "Try a different equipment name or room."
+                                      : "Adjust the period, date range, or status filter above.",
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    color: _muted,
+                                    height: 1.4,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
@@ -462,132 +645,6 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
             },
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _RangeToggle extends StatelessWidget {
-  final _ScheduleRange value;
-  final ValueChanged<_ScheduleRange> onChanged;
-
-  const _RangeToggle({
-    required this.value,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    Widget chip(String label, _ScheduleRange range) {
-      final selected = value == range;
-      return GestureDetector(
-        onTap: () => onChanged(range),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          decoration: BoxDecoration(
-            color: selected ? _scheduleBlue : Colors.transparent,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-              color: selected ? Colors.white : const Color(0xFF6B7280),
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF3F4F6),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          chip("Monthly", _ScheduleRange.monthly),
-          chip("Weekly", _ScheduleRange.weekly),
-          chip("Today", _ScheduleRange.today),
-        ],
-      ),
-    );
-  }
-}
-
-class _KpiCard extends StatelessWidget {
-  final IconData icon;
-  final String value;
-  final String label;
-
-  const _KpiCard({
-    required this.icon,
-    required this.value,
-    required this.label,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 14, 12, 14),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: const Color(0xFFF3F4F6),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(icon, color: const Color(0xFF6B7280), size: 20),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w800,
-                    color: _scheduleBlue,
-                    letterSpacing: -0.4,
-                    height: 1.1,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: Color(0xFF9CA3AF),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }

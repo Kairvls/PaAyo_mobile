@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../../models/equipment.dart';
+import '../../utils/report_status.dart';
 import '../equipment/equipment_details_screen.dart';
 import 'qr_scanner_screen.dart';
 
@@ -87,7 +88,7 @@ Future<void> showMaintenanceRecordSheet(
     icon: Icons.build_rounded,
     eyebrow: "Maintenance record",
     title: record.equipmentName ?? "Equipment",
-    chipLabel: record.status,
+    chipLabel: ReportStatuses.label(record.status),
     chipColor: chipColor(),
     rows: [
       _Detail("Date", _dateFmt.format(record.date.toLocal())),

@@ -12,6 +12,7 @@ import '../../utils/api_errors.dart';
 import '../../utils/input_limits.dart';
 import '../../utils/proof_image.dart';
 import '../../utils/report_status.dart';
+import '../../widgets/anchored_dropdown.dart';
 import '../../widgets/report_photo_attachment.dart';
 import '../../widgets/sweet_alert.dart';
 
@@ -37,6 +38,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
 
   late Future<MaintenanceReport?> _future;
   bool _submitting = false;
+  bool _hasChanges = false;
   int? _personnelId;
   File? _image;
   String? _selectedStatus;
@@ -142,7 +144,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
 
   bool _canUpdate(MaintenanceReport report) {
     if (_allowedStatuses(report).isEmpty) return false;
-    // Processing: must be the assigned handler.
+    // In Progress (API: Processing): must be the assigned handler.
     if (report.status == ReportStatuses.processing) {
       return report.assignedPersonnelId != null &&
           report.assignedPersonnelId == _personnelId;
@@ -158,12 +160,12 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
   Color _statusColor(String status) => ReportStatuses.color(status);
 
   bool _mustSelectEquipment(MaintenanceReport report) {
-    return report.status == "Processing" &&
+    return report.status == ReportStatuses.processing &&
         report.isMultiItem &&
         report.openItems.isNotEmpty;
   }
 
-  bool _canSubmitProcessingUpdate(MaintenanceReport report) {
+  bool _canSubmitInProgressUpdate(MaintenanceReport report) {
     if (report.openItems.isEmpty) return false;
     if (!_mustSelectEquipment(report)) return true;
     return _selectedItemIds.isNotEmpty;
@@ -195,8 +197,8 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
     String confirmLabel;
 
     switch (status) {
-      case "Processing":
-        title = "Start processing?";
+      case ReportStatuses.processing:
+        title = "Mark as in progress?";
         message = report.isMultiItem
             ? "You will be assigned to handle this report with ${report.items.length} equipment items. You can resolve or replace each item separately afterward."
             : "You will be assigned to handle this report. This action cannot be undone.";
@@ -416,7 +418,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
     );
     if (!confirmed || !mounted) return;
 
-    final usePartial = report.status == "Processing" &&
+    final usePartial = report.status == ReportStatuses.processing &&
         report.isMultiItem &&
         _selectedItemIds.isNotEmpty &&
         (status == "Resolved" || status == "For Replacement");
@@ -466,6 +468,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
 
       if (!mounted) return;
 
+      _hasChanges = true;
       _remarks.clear();
       _image = null;
 
@@ -474,13 +477,14 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
           Map<String, dynamic>.from(body["report"] as Map),
         );
         if (updated.openItems.isEmpty &&
-            !const {"Pending", "Processing"}.contains(updated.status)) {
+            !const {ReportStatuses.pending, ReportStatuses.processing}
+                .contains(updated.status)) {
           Navigator.pop(context, true);
           return;
         }
       }
 
-      if (partial || report.isMultiItem || status == "Processing") {
+      if (partial || report.isMultiItem || status == ReportStatuses.processing) {
         _reload();
         return;
       }
@@ -498,11 +502,11 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
     }
   }
 
-  Future<void> _startProcessing(MaintenanceReport report) async {
-    await _submitStatus(report, "Processing");
+  Future<void> _startInProgress(MaintenanceReport report) async {
+    await _submitStatus(report, ReportStatuses.processing);
   }
 
-  Future<void> _promptProcessingUpdate(MaintenanceReport report) async {
+  Future<void> _promptInProgressUpdate(MaintenanceReport report) async {
     final status = _selectedStatus;
     if (status == null || status.isEmpty) {
       setState(() {
@@ -516,7 +520,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
   }
 
   String _updateSubtitle(MaintenanceReport report) {
-    if (report.status == "Processing" && report.isMultiItem) {
+    if (report.status == ReportStatuses.processing && report.isMultiItem) {
       return "Resolve fixable items and send others for replacement — one decision at a time.";
     }
     return "Confirm before every status change. Updates cannot be undone on mobile.";
@@ -526,7 +530,12 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
   Widget build(BuildContext context) {
     final dateFmt = DateFormat("MMM d, yyyy · h:mm a");
 
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) Navigator.of(context).pop(_hasChanges);
+      },
+      child: Scaffold(
       backgroundColor: _bg,
       appBar: AppBar(
         backgroundColor: _bg,
@@ -542,6 +551,28 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());
+          }
+
+          if (snapshot.hasError) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text(
+                      "Couldn't load report details.",
+                      style: TextStyle(color: _muted),
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton(
+                      onPressed: _reload,
+                      child: const Text("Retry"),
+                    ),
+                  ],
+                ),
+              ),
+            );
           }
 
           final report = snapshot.data;
@@ -560,7 +591,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                 title: report.ticketCode,
                 subtitle: report.equipmentDisplay,
                 children: [
-                  _RowLabel("Status", report.status),
+                  _RowLabel("Status", ReportStatuses.label(report.status)),
                   _RowLabel("Priority", report.priority),
                   if (report.priorityReason != null &&
                       report.priorityReason!.trim().isNotEmpty)
@@ -596,7 +627,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
               _InfoCard(
                 title: "Equipment items · ${report.items.length}",
                 subtitle: report.isMultiItem
-                    ? "Each item can be handled separately once processing starts."
+                    ? "Each item can be handled separately once work is in progress."
                     : "Single equipment report",
                 children: report.items
                     .map((item) => _EquipmentItemCard(
@@ -611,7 +642,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                   title: "Update status",
                   subtitle: _updateSubtitle(report),
                   children: [
-                    if (report.status == "Processing" &&
+                    if (report.status == ReportStatuses.processing &&
                         report.isMultiItem &&
                         openItems.isNotEmpty) ...[
                       Text(
@@ -649,7 +680,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                         child: FilledButton(
                           onPressed: _submitting
                               ? null
-                              : () => _startProcessing(report),
+                              : () => _startInProgress(report),
                           style: FilledButton.styleFrom(
                             backgroundColor: _statusAction,
                             padding: const EdgeInsets.symmetric(vertical: 14),
@@ -658,7 +689,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                             ),
                           ),
                           child: const Text(
-                            "Start Processing",
+                            "Mark as In Progress",
                             style: TextStyle(fontWeight: FontWeight.w700),
                           ),
                         ),
@@ -762,45 +793,26 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                       ),
                     ] else if (report.status == ReportStatuses.processing ||
                         report.status == ReportStatuses.forReplacement) ...[
-                      DropdownButtonFormField<String>(
+                      AnchoredDropdown<String?>(
+                        labelText: "Change status",
+                        placeholder: "Select status",
                         value: _selectedStatus,
-                        decoration: InputDecoration(
-                          labelText: "Change status",
-                          filled: true,
-                          fillColor: Colors.white,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide(
-                              color: _statusValidationError != null
-                                  ? const Color(0xFFDC2626)
-                                  : const Color(0xFFE2E8F0),
-                            ),
-                          ),
-                          errorBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: const BorderSide(
-                              color: Color(0xFFDC2626),
-                            ),
-                          ),
-                        ),
-                        hint: const Text("Select status"),
-                        items: allowed
+                        height: 50,
+                        enabled: !_submitting,
+                        hasError: _statusValidationError != null,
+                        maxVisibleItems: 5,
+                        options: allowed
                             .map(
-                              (status) => DropdownMenuItem(
+                              (status) => AnchoredDropdownOption<String?>(
                                 value: status,
-                                child: Text(status),
+                                label: ReportStatuses.label(status),
                               ),
                             )
                             .toList(),
-                        onChanged: _submitting
-                            ? null
-                            : (value) => setState(() {
-                                  _selectedStatus = value;
-                                  _statusValidationError = null;
-                                }),
+                        onChanged: (value) => setState(() {
+                          _selectedStatus = value;
+                          _statusValidationError = null;
+                        }),
                       ),
                       _inlineValidationText(_statusValidationError),
                       const SizedBox(height: 12),
@@ -851,9 +863,9 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                         width: double.infinity,
                         child: FilledButton(
                           onPressed: _submitting ||
-                                  !_canSubmitProcessingUpdate(report)
+                                  !_canSubmitInProgressUpdate(report)
                               ? null
-                              : () => _promptProcessingUpdate(report),
+                              : () => _promptInProgressUpdate(report),
                           style: FilledButton.styleFrom(
                             backgroundColor: _statusAction,
                             padding: const EdgeInsets.symmetric(vertical: 14),
@@ -886,6 +898,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
           );
         },
       ),
+    ),
     );
   }
 }
@@ -972,7 +985,10 @@ class _EquipmentItemCardState extends State<_EquipmentItemCard> {
                   ],
                 ),
               ),
-              _StatusChip(label: item.status, color: statusColor),
+              _StatusChip(
+                label: ReportStatuses.label(item.status),
+                color: statusColor,
+              ),
             ],
           ),
           if (!item.isListed) ...[
@@ -1104,7 +1120,10 @@ class _SelectableEquipmentTile extends StatelessWidget {
                         ),
                       ),
                     ),
-                    _StatusChip(label: item.status, color: statusColor),
+                    _StatusChip(
+                label: ReportStatuses.label(item.status),
+                color: statusColor,
+              ),
                   ],
                 ),
                 if (item.issue != null)

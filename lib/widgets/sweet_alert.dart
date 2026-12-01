@@ -167,7 +167,8 @@ String sweetAlertTitleForStatus(String status, {bool partial = false}) {
 
   switch (status) {
     case "Processing":
-      return "Processing started";
+    case "In Progress":
+      return "Marked as in progress";
     case "Resolved":
       return "Resolved";
     case "For Replacement":

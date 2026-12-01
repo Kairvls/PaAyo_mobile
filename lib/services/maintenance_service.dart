@@ -40,6 +40,12 @@ class MaintenanceService {
     }
   }
 
+  void _throwIfUnauthorized(Response res) {
+    if (res.statusCode == 401 || res.statusCode == 403) {
+      throw Exception("Session expired. Please sign in again.");
+    }
+  }
+
   /// GET /maintenance/equipment/{qr}
   /// Resolves either a single equipment QR or a computer-set QR.
   Future<MaintenanceQrResolve> resolveQr(String qr) async {
@@ -143,6 +149,7 @@ class MaintenanceService {
         if (search != null && search.trim().isNotEmpty) "search": search.trim(),
       },
     );
+    _throwIfUnauthorized(res);
     final data = res.data;
 
     if (res.statusCode == 200 && data is Map && data["equipment"] is List) {
@@ -162,6 +169,7 @@ class MaintenanceService {
       "$baseUrl/maintenance/histories",
       queryParameters: {"limit": limit},
     );
+    _throwIfUnauthorized(res);
     final data = res.data;
 
     if (res.statusCode == 200 && data is Map && data["history"] is List) {
@@ -181,6 +189,7 @@ class MaintenanceService {
       "$baseUrl/maintenance/schedules",
       queryParameters: {"limit": limit},
     );
+    _throwIfUnauthorized(res);
     final data = res.data;
 
     if (res.statusCode == 200 && data is Map && data["schedules"] is List) {
@@ -198,6 +207,7 @@ class MaintenanceService {
   Future<MaintenanceRecent> getRecent() async {
     await _attachToken();
     final res = await dio.get("$baseUrl/maintenance/recent");
+    _throwIfUnauthorized(res);
     final data = res.data;
 
     if (res.statusCode == 200 && data is Map && data["success"] == true) {
@@ -211,6 +221,7 @@ class MaintenanceService {
   Future<List<MaintenanceRecord>> getHistory(int equipmentId) async {
     await _attachToken();
     final res = await dio.get("$baseUrl/maintenance/history/$equipmentId");
+    _throwIfUnauthorized(res);
     final data = res.data;
 
     if (res.statusCode == 200 && data is Map && data["history"] is List) {
@@ -277,7 +288,8 @@ class MaintenanceService {
         "serial_number": serialNumber,
         "condition_status": conditionStatus,
         "inventory_status": inventoryStatus,
-        "current_location": currentLocation,
+        if (currentLocation != null && currentLocation.trim().isNotEmpty)
+          "current_location": currentLocation.trim(),
       },
     );
   }
@@ -400,6 +412,7 @@ class MaintenanceService {
         "limit": limit,
       },
     );
+    _throwIfUnauthorized(res);
     final data = res.data;
 
     if (res.statusCode == 200 && data is Map && data["reports"] is List) {
@@ -442,6 +455,7 @@ class MaintenanceService {
   Future<MaintenanceReport?> getReport(int id) async {
     await _attachToken();
     final res = await dio.get("$baseUrl/maintenance/reports/$id");
+    _throwIfUnauthorized(res);
     final data = res.data;
 
     if (res.statusCode == 200 &&

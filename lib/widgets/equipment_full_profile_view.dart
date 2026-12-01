@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../models/equipment_full_profile.dart';
+import '../utils/equipment_status.dart';
+import '../utils/equipment_status.dart';
 
 const _ink = Color(0xFF111827);
 const _muted = Color(0xFF9CA3AF);
@@ -26,10 +29,19 @@ class EquipmentOverviewSections extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = profile;
     final life = p.usefulLifeYears;
+    final assetTag = normalizeEquipmentAssetTag(p.assetTag);
+    final rfcDisplay = [
+      if (p.rfcNumber != null && p.rfcNumber!.isNotEmpty) p.rfcNumber!,
+      if (p.rfcDate != null) _date(p.rfcDate)!,
+    ].join(" · ");
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (assetTag.isNotEmpty) ...[
+          _CopyableAssetTagCard(assetTag: assetTag),
+          const SizedBox(height: 16),
+        ],
         _Section(
           title: "Asset information",
           maxVisible: 8,
@@ -37,11 +49,16 @@ class EquipmentOverviewSections extends StatelessWidget {
             ("Brand", p.brand),
             ("Model", p.model),
             ("Serial", p.serialNumber),
-            ("Asset tag", p.assetTag),
+            ("Asset tag", assetTag.isEmpty ? null : assetTag),
             ("Classification", p.category),
             ("Qty / Mode", "${p.quantity} · ${p.trackingMode ?? "Individual"}"),
             ("Condition", p.conditionStatus),
-            ("Status", p.inventoryStatus),
+            (
+              "Status",
+              p.inventoryStatus == null
+                  ? null
+                  : EquipmentInventoryStatuses.label(p.inventoryStatus),
+            ),
             ("Purchased", _date(p.boughtOn)),
             (
               "Purchase cost",
@@ -55,21 +72,25 @@ class EquipmentOverviewSections extends StatelessWidget {
             ("Stocked / received", _date(p.stockedOn)),
             ("Stocked by", p.stockedByName),
             ("Stock lot", p.stockLotCode),
+            if (p.repairCostTotal != null)
+              ("Repair cost (total)", _pesoFmt.format(p.repairCostTotal)),
           ],
         ),
         const SizedBox(height: 18),
         _Section(
           title: "Procurement",
           rows: [
+            if (p.acquiredVia != null) ("Acquired via", p.acquiredVia),
             ("Supplier", p.supplierName),
             ("Supplier type", p.supplierStoreType),
-            ("Purchase order", p.purchaseOrderNumber),
-            ("PO date", _date(p.purchaseOrderDate)),
+            if (p.paymentMethod != null) ("Payment method", p.paymentMethod),
+            if (rfcDisplay.isNotEmpty) ("RFC", rfcDisplay),
             ("Receiving report", p.receivingReportNumber),
             ("Delivered", _date(p.receivingReportDate)),
             ("Received by", p.receivedBy),
-            ("Received condition", p.receivingCondition),
             ("ATP / RIS", p.atpRis),
+            if (p.replacementLink != null)
+              ("Replacement link", p.replacementLink),
           ],
         ),
         const SizedBox(height: 18),
@@ -77,6 +98,10 @@ class EquipmentOverviewSections extends StatelessWidget {
           title: "Location",
           rows: [
             ("Room", p.roomName),
+            if (p.departmentName != null) ("Department", p.departmentName),
+            if (p.accountablePersonName != null)
+              ("Accountable person", p.accountablePersonName),
+            ("Deployed", _date(p.deployedAt) ?? "Not yet deployed"),
             ("Zone", p.placementZone ?? p.location),
             ("QR code", p.qrCode),
             ("QR issued", _date(p.qrIssuedAt)),
@@ -103,11 +128,34 @@ class _EquipmentLifecycleSectionsState
     extends State<EquipmentLifecycleSections> {
   static const _timelinePreview = 5;
   bool _timelineExpanded = false;
+  String? _stageFilter;
+
+  String _stageLabel(EquipmentTimelineEvent e) {
+    final l = e.typeLabel.trim();
+    if (l.isNotEmpty) return l;
+    final t = e.type.trim();
+    return t.isEmpty ? "Event" : t;
+  }
 
   @override
   Widget build(BuildContext context) {
     final p = widget.profile;
-    final events = p.events;
+    final allEvents = p.events;
+
+    // Build stage chips in order of appearance (matching web's stage filter bar).
+    final stageCounts = <String, int>{};
+    for (final e in allEvents) {
+      final key = _stageLabel(e);
+      stageCounts[key] = (stageCounts[key] ?? 0) + 1;
+    }
+    final activeStage =
+        (_stageFilter != null && stageCounts.containsKey(_stageFilter))
+            ? _stageFilter
+            : null;
+    final events = activeStage == null
+        ? allEvents
+        : allEvents.where((e) => _stageLabel(e) == activeStage).toList();
+
     final canCollapse = events.length > _timelinePreview;
     final visibleCount = !canCollapse || _timelineExpanded
         ? events.length
@@ -122,7 +170,7 @@ class _EquipmentLifecycleSectionsState
             ("Bought", _date(p.boughtOn)),
             ("Delivered", _date(p.receivingReportDate)),
             ("Stocked", _date(p.stockedOn)),
-            ("Put in room", _date(p.deployedAt)),
+            ("Put in room", _date(p.deployedAt) ?? "Not yet deployed"),
             ("Last moved", _date(p.lastMovedAt)),
             ("Last maintenance", _date(p.lastMaintenanceAt)),
             if (p.disposedAt != null) ("Disposed", _date(p.disposedAt)),
@@ -137,6 +185,37 @@ class _EquipmentLifecycleSectionsState
             color: _ink,
           ),
         ),
+        if (stageCounts.length > 1) ...[
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 34,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: [
+                _StageChip(
+                  label: "All · ${allEvents.length}",
+                  selected: activeStage == null,
+                  onTap: () => setState(() {
+                    _stageFilter = null;
+                    _timelineExpanded = false;
+                  }),
+                ),
+                const SizedBox(width: 8),
+                for (final entry in stageCounts.entries) ...[
+                  _StageChip(
+                    label: "${entry.key} · ${entry.value}",
+                    selected: activeStage == entry.key,
+                    onTap: () => setState(() {
+                      _stageFilter = entry.key;
+                      _timelineExpanded = false;
+                    }),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 10),
         if (events.isEmpty)
           Container(
@@ -170,6 +249,121 @@ class _EquipmentLifecycleSectionsState
           ],
         ],
       ],
+    );
+  }
+}
+
+class _CopyableAssetTagCard extends StatelessWidget {
+  final String assetTag;
+
+  const _CopyableAssetTagCard({required this.assetTag});
+
+  Future<void> _copy(BuildContext context) async {
+    await Clipboard.setData(ClipboardData(text: assetTag));
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text("Asset tag copied"),
+        behavior: SnackBarBehavior.floating,
+        duration: Duration(seconds: 1),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _border),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  "ASSET TAG",
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: _label,
+                    letterSpacing: 0.6,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  assetTag,
+                  style: const TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w800,
+                    color: _ink,
+                    letterSpacing: 0.3,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          OutlinedButton.icon(
+            onPressed: () => _copy(context),
+            icon: const Icon(Icons.copy_rounded, size: 15),
+            label: const Text("Copy"),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: _ink,
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: _border),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              minimumSize: const Size(0, 34),
+              textStyle: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StageChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _StageChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? _blue : const Color(0xFFF3F4F6),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: selected ? Colors.white : const Color(0xFF475569),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -313,42 +507,68 @@ class _Row extends StatelessWidget {
   Widget build(BuildContext context) {
     final text = (value ?? "").trim();
     final empty = text.isEmpty;
+    final stacked = !empty && text.length > 18;
 
     return Container(
+      width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
         border: showDivider
             ? const Border(bottom: BorderSide(color: _divider))
             : null,
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 128,
-            child: Text(
-              label,
-              style: const TextStyle(
-                fontSize: 13.5,
-                color: _label,
-                fontWeight: FontWeight.w500,
-              ),
+      child: stacked
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    color: _label,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  text,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: _ink,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: 128,
+                  child: Text(
+                    label,
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      color: _label,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Text(
+                    empty ? "—" : text,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: empty ? const Color(0xFFBBBBBB) : _ink,
+                      height: 1.3,
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ),
-          Expanded(
-            child: Text(
-              empty ? "—" : text,
-              textAlign: TextAlign.right,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w700,
-                color: empty ? const Color(0xFFBBBBBB) : _ink,
-                height: 1.3,
-              ),
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

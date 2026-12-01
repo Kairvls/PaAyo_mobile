@@ -8,6 +8,7 @@ import '../../models/borrowing.dart';
 import '../../widgets/teacher_flow_switcher.dart';
 import '../../services/api_service.dart';
 import '../../utils/api_errors.dart';
+import '../../utils/date_formatters.dart';
 import '../../utils/input_limits.dart';
 import '../qr/qr_scanner_screen.dart';
 
@@ -507,6 +508,7 @@ class _BorrowScreenState extends State<BorrowScreen>
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     if (_cart.isEmpty) {
       setState(() => _error = "Add at least one equipment to borrow.");
       return;
@@ -1024,6 +1026,8 @@ class _BorrowScreenState extends State<BorrowScreen>
     switch (status) {
       case "Pending":
         return const Color(0xFFF59E0B);
+      case "Ready for Pickup":
+        return const Color(0xFF4F46E5);
       case "Borrowed":
         return _blue;
       case "Overdue":
@@ -2966,10 +2970,22 @@ class _BorrowScreenState extends State<BorrowScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (r?.borrowFrom != null)
-                  _successMeta("Borrow from", r!.borrowFrom!),
+                  _successMeta(
+                    "Borrow from",
+                    AppDateFormat.formatRaw(
+                      r!.borrowFrom,
+                      includeTimeIfPresent: true,
+                    ),
+                  ),
                 if (r?.expectedReturn != null) ...[
                   const SizedBox(height: 10),
-                  _successMeta("Return by", r!.expectedReturn!),
+                  _successMeta(
+                    "Return by",
+                    AppDateFormat.formatRaw(
+                      r!.expectedReturn,
+                      includeTimeIfPresent: true,
+                    ),
+                  ),
                 ],
                 if ((r?.nextStep ?? "").isNotEmpty) ...[
                   const SizedBox(height: 12),
@@ -3220,7 +3236,7 @@ class _BorrowScreenState extends State<BorrowScreen>
                           ),
                         if (s.expectedReturn != null)
                           Text(
-                            "Return ${s.expectedReturn}",
+                            "Return ${AppDateFormat.formatRaw(s.expectedReturn, includeTimeIfPresent: true)}",
                             style: const TextStyle(color: _muted, fontSize: 13),
                           ),
                         const SizedBox(height: 10),

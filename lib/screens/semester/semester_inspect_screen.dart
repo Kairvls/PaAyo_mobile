@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../models/semester_inspection.dart';
 import '../../services/semester_inspection_service.dart';
+import '../../utils/equipment_status.dart';
 import '../../utils/input_limits.dart';
 import '../../utils/semester_inspection_ui.dart';
 
@@ -45,10 +46,12 @@ class _SemesterInspectScreenState extends State<SemesterInspectScreen> {
   @override
   void initState() {
     super.initState();
-    _condition = widget.item.condition ??
-        (widget.conditions.isNotEmpty
+    final normalized = EquipmentConditions.normalize(widget.item.condition);
+    _condition = widget.conditions.contains(normalized)
+        ? normalized
+        : (widget.conditions.isNotEmpty
             ? widget.conditions.first
-            : SemesterInspectionConditions.ok);
+            : SemesterInspectionConditions.good);
     if (widget.item.findings != null) {
       _findings.text = widget.item.findings!;
     }
@@ -70,6 +73,7 @@ class _SemesterInspectScreenState extends State<SemesterInspectScreen> {
       imageQuality: 85,
       maxWidth: 1600,
     );
+    if (!mounted) return;
     if (picked != null) {
       setState(() => _proof = File(picked.path));
     }

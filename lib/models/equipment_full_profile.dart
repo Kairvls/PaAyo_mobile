@@ -37,6 +37,14 @@ class EquipmentFullProfile {
   final DateTime? purchaseOrderDate;
   final String? atpNumber;
   final String? risNumber;
+  final String? departmentName;
+  final String? accountablePersonName;
+  final String? acquiredVia;
+  final String? paymentMethod;
+  final String? rfcNumber;
+  final DateTime? rfcDate;
+  final double? repairCostTotal;
+  final String? replacementLink;
 
   final DateTime? deployedAt;
   final DateTime? lastMovedAt;
@@ -81,6 +89,14 @@ class EquipmentFullProfile {
     this.purchaseOrderDate,
     this.atpNumber,
     this.risNumber,
+    this.departmentName,
+    this.accountablePersonName,
+    this.acquiredVia,
+    this.paymentMethod,
+    this.rfcNumber,
+    this.rfcDate,
+    this.repairCostTotal,
+    this.replacementLink,
     this.deployedAt,
     this.lastMovedAt,
     this.lastMaintenanceAt,
@@ -143,6 +159,22 @@ class EquipmentFullProfile {
       purchaseOrderDate: _date(eq["purchase_order_date"]),
       atpNumber: _str(eq["atp_number"]),
       risNumber: _str(eq["ris_number"]),
+      departmentName: _str(eq["department_name"] ?? eq["department"]),
+      accountablePersonName: _str(
+        eq["accountable_person_name"] ??
+            eq["accountable_person"] ??
+            eq["assigned_to_name"],
+      ),
+      acquiredVia: _str(eq["acquired_via"]),
+      paymentMethod: _str(eq["payment_method"]),
+      rfcNumber: _str(eq["rfc_number"]),
+      rfcDate: _date(eq["rfc_date"]),
+      repairCostTotal: double.tryParse(
+        (eq["repair_cost_total"] ?? eq["total_repair_cost"])?.toString() ?? "",
+      ),
+      replacementLink: _str(
+        eq["replacement_link"] ?? eq["replaced_equipment_label"],
+      ),
       deployedAt: _date(lifecycle["deployed_at"]),
       lastMovedAt: _date(lifecycle["last_moved_at"]),
       lastMaintenanceAt: _date(lifecycle["last_maintenance_at"]),

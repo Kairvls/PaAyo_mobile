@@ -1,3 +1,7 @@
+import '../utils/date_formatters.dart';
+
+import '../utils/equipment_status.dart';
+
 class MaintenanceReportItem {
   final int id;
   final int? equipmentId;
@@ -103,7 +107,8 @@ class MaintenanceReportItem {
     );
   }
 
-  bool get isOpen => status == "Pending" || status == "Processing";
+  bool get isOpen =>
+      status == "Pending" || status == "Processing" || status == "In Progress";
 
   bool get isTerminal =>
       status == "Resolved" ||
@@ -124,9 +129,19 @@ class MaintenanceReportItem {
       MapEntry("Classification", dash(category)),
       MapEntry("Qty / Mode", dash(qtyMode ?? quantity)),
       MapEntry("Condition", dash(condition)),
-      MapEntry("Status", dash(inventoryStatus)),
-      MapEntry("Warranty expiration", dash(warrantyExpiration)),
-      MapEntry("Received", dash(acquiredDate)),
+      MapEntry(
+        "Status",
+        dash(
+          inventoryStatus == null
+              ? null
+              : EquipmentInventoryStatuses.label(inventoryStatus),
+        ),
+      ),
+      MapEntry(
+        "Warranty expiration",
+        AppDateFormat.formatRaw(warrantyExpiration),
+      ),
+      MapEntry("Received", AppDateFormat.formatRaw(acquiredDate)),
       MapEntry("Room", dash(room)),
       MapEntry("Zone", dash(zone)),
       MapEntry(
@@ -134,7 +149,7 @@ class MaintenanceReportItem {
         borrowable == null ? "—" : (borrowable! ? "Yes" : "No"),
       ),
       if (purchaseDate != null && purchaseDate!.isNotEmpty)
-        MapEntry("Purchased", dash(purchaseDate)),
+        MapEntry("Purchased", AppDateFormat.formatRaw(purchaseDate)),
       if (purchaseCost != null && purchaseCost!.isNotEmpty)
         MapEntry("Purchase cost", dash(purchaseCost)),
       MapEntry("Placement", dash(placement)),

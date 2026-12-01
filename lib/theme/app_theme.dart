@@ -1,7 +1,16 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 class AppTheme {
   AppTheme._();
+
+  static const SystemUiOverlayStyle systemOverlayStyle = SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    statusBarIconBrightness: Brightness.dark,
+    statusBarBrightness: Brightness.light,
+    systemNavigationBarColor: Colors.white,
+    systemNavigationBarIconBrightness: Brightness.dark,
+  );
 
   static const Color primaryBlue = Color(0xFF2563EB);
 
@@ -36,6 +45,7 @@ class AppTheme {
       elevation: 0,
       centerTitle: false,
       foregroundColor: title,
+      systemOverlayStyle: systemOverlayStyle,
     ),
   );
 }

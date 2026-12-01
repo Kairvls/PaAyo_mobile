@@ -66,7 +66,7 @@ class _ReportsScreenState extends State<ReportsScreen>
       _tabs = newTabs;
     });
 
-    oldTabs.dispose();
+    WidgetsBinding.instance.addPostFrameCallback((_) => oldTabs.dispose());
     _reload();
   }
 
@@ -136,7 +136,9 @@ class _ReportsScreenState extends State<ReportsScreen>
           labelColor: _ink,
           unselectedLabelColor: _muted,
           indicatorColor: const Color(0xFF2563EB),
-          tabs: _filters.map((status) => Tab(text: status)).toList(),
+          tabs: _filters
+              .map((status) => Tab(text: ReportStatuses.label(status)))
+              .toList(),
         ),
       ),
       body: Column(
@@ -203,10 +205,33 @@ class _ReportsScreenState extends State<ReportsScreen>
                   return const Center(child: CircularProgressIndicator());
                 }
 
+                if (snapshot.hasError) {
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text(
+                            "Couldn't load reports.",
+                            style: TextStyle(color: _muted),
+                          ),
+                          const SizedBox(height: 12),
+                          FilledButton(
+                            onPressed: _reload,
+                            child: const Text("Retry"),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }
+
                 final reports = snapshot.data ?? [];
 
                 if (reports.isEmpty) {
-                  final statusLabel = _filters[_tabs.index].toLowerCase();
+                  final statusLabel =
+                      ReportStatuses.label(_filters[_tabs.index]).toLowerCase();
                   final priorityLabel = _priorityFilter == null
                       ? ""
                       : "${_priorityFilter!.toLowerCase()} ";
@@ -306,7 +331,7 @@ class _ReportsScreenState extends State<ReportsScreen>
                                     ),
                                     const SizedBox(width: 6),
                                     Text(
-                                      report.status,
+                                      ReportStatuses.label(report.status),
                                       style: TextStyle(
                                         color: ReportStatuses.color(
                                           report.status,

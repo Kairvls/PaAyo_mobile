@@ -22,6 +22,7 @@ class AuthGate extends StatefulWidget {
 class _AuthGateState extends State<AuthGate> {
   static const _storage = FlutterSecureStorage();
   late Future<bool> _allowed;
+  bool _redirected = false;
 
   @override
   void initState() {
@@ -60,13 +61,16 @@ class _AuthGateState extends State<AuthGate> {
           );
         }
         if (snap.data != true) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted) return;
-            Navigator.of(context).pushNamedAndRemoveUntil(
-              "/login",
-              (route) => route.settings.name == "/home" || route.isFirst,
-            );
-          });
+          if (!_redirected) {
+            _redirected = true;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) return;
+              Navigator.of(context).pushNamedAndRemoveUntil(
+                "/login",
+                (route) => route.settings.name == "/home" || route.isFirst,
+              );
+            });
+          }
           return const Scaffold(
             body: Center(child: CircularProgressIndicator()),
           );

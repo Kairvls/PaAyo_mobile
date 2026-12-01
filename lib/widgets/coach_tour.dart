@@ -286,12 +286,13 @@ class _CoachOverlayState extends State<_CoachOverlay> {
           if (below) _arrow(arrowLeft - 16, up: true),
           ConstrainedBox(
             constraints: BoxConstraints(
-              maxHeight: (below
-                      ? size.height - rect.bottom - padding.bottom
-                      : rect.top - padding.top) -
-                  gap -
-                  arrowSize -
-                  8,
+              maxHeight: ((below
+                          ? size.height - rect.bottom - padding.bottom
+                          : rect.top - padding.top) -
+                      gap -
+                      arrowSize -
+                      8)
+                  .clamp(120.0, size.height),
             ),
             child: SingleChildScrollView(child: bubble),
           ),

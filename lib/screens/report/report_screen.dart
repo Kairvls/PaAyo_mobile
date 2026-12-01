@@ -3,8 +3,10 @@ import 'package:flutter/services.dart';
 import '../../models/computer_set_scan.dart';
 import '../../services/api_service.dart';
 import '../../utils/api_errors.dart';
+import '../../utils/equipment_status.dart';
 import '../../utils/input_limits.dart';
 import '../../utils/proof_image.dart';
+import '../../utils/report_status.dart';
 import '../../widgets/computer_set_member_sheet.dart';
 import '../qr/qr_scanner_screen.dart';
 import 'dart:async';
@@ -390,12 +392,14 @@ class _ReportScreenState extends State<ReportScreen>
         ? baseName
         : "$baseName · ${role.replaceAll("_", " ")}";
 
-    final assetTag = (map["equipment_asset_tag"]?.toString() ?? "").trim();
+    final assetTag = formatEquipmentAssetTag(
+      map["equipment_asset_tag"]?.toString(),
+    );
     final serial = (map["equipment_serial_number"]?.toString() ?? "").trim();
     final code = _equipmentCode(map["equipment_id"]);
 
     final unique = assetTag.isNotEmpty
-        ? "Tag: $assetTag"
+        ? assetTag
         : serial.isNotEmpty
             ? "SN: $serial"
             : (code ?? "");
@@ -450,13 +454,13 @@ class _ReportScreenState extends State<ReportScreen>
 
     add("Name", map["equipment_name"] ?? displayLabel);
     add("Classification", map["equipment_category_name"] ?? map["category"]);
-    add("Asset tag", map["equipment_asset_tag"]);
+    add("Asset tag", normalizeEquipmentAssetTag(map["equipment_asset_tag"]?.toString()));
     add("Serial number", map["equipment_serial_number"]);
     add("Brand", map["equipment_brand_name"]);
     add("Model", map["equipment_model"]);
     add("Equipment ID", _equipmentCode(map["equipment_id"]));
     add("Open report", map["open_report_ticket_code"]);
-    add("Report status", map["open_report_status"]);
+    add("Report status", ReportStatuses.label(map["open_report_status"]?.toString()));
 
     if (issue != null && issue.trim().isNotEmpty) {
       add("Issue", issue);
@@ -2051,7 +2055,9 @@ class _ReportScreenState extends State<ReportScreen>
   }
 
   String _heldItemMeta(Map<String, dynamic> item) {
-    final tag = (item["equipment_asset_tag"]?.toString() ?? "").trim();
+    final tag = formatEquipmentAssetTag(
+      item["equipment_asset_tag"]?.toString(),
+    );
     final ticket = _openReportTicketOf(item);
     final block = !_heldCanReport(item)
         ? (item["report_block_reason"]?.toString().trim().isNotEmpty == true
@@ -2059,7 +2065,7 @@ class _ReportScreenState extends State<ReportScreen>
             : "Not reportable")
         : null;
     return [
-      if (tag.isNotEmpty) "Tag: $tag",
+      if (tag.isNotEmpty) tag,
       if (ticket != null) "Open report: $ticket",
       if (block != null) block,
     ].join(" · ");
@@ -2110,9 +2116,11 @@ class _ReportScreenState extends State<ReportScreen>
   }
 
   Future<void> loadRooms() async {
-    final data = await api.getRooms();
-    if (!mounted) return;
-    setState(() => rooms = data);
+    try {
+      final data = await api.getRooms();
+      if (!mounted) return;
+      setState(() => rooms = data);
+    } catch (_) {}
   }
 
   Future<void> loadEquipment(int roomId) async {

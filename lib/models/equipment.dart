@@ -157,7 +157,10 @@ class MaintenanceSchedule {
     return DateTime(now.year, now.month, now.day);
   }
 
+  bool get _isCompleted => status.toLowerCase().contains("completed");
+
   bool get isOverdue {
+    if (_isCompleted) return false;
     if (status.toLowerCase().contains("overdue")) return true;
     if (nextDate == null) return false;
     final d = DateTime(nextDate!.year, nextDate!.month, nextDate!.day);
@@ -166,7 +169,7 @@ class MaintenanceSchedule {
 
   /// True when next date is today through [dueSoonDays] days ahead.
   bool get isDueSoon {
-    if (nextDate == null || isOverdue) return false;
+    if (_isCompleted || nextDate == null || isOverdue) return false;
     final d = DateTime(nextDate!.year, nextDate!.month, nextDate!.day);
     final end = _today.add(const Duration(days: dueSoonDays));
     return !d.isBefore(_today) && !d.isAfter(end);

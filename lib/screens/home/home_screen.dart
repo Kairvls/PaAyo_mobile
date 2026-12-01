@@ -446,13 +446,21 @@ class _CtaRowState extends State<_CtaRow> with TickerProviderStateMixin {
     if (_dragProgress >= 0.6) {
       await _trigger();
     } else {
-      // snap back
+      // snap back without stacking listeners across drags
       final start = _dragProgress;
+      void onTick() {
+        if (mounted) {
+          setState(() => _dragProgress = start * (1 - _snapCtrl.value));
+        }
+      }
+
       _snapCtrl.value = 0;
-      _snapCtrl.addListener(() {
-        if (mounted) setState(() => _dragProgress = start * (1 - _snapCtrl.value));
-      });
-      await _snapCtrl.forward(from: 0);
+      _snapCtrl.addListener(onTick);
+      try {
+        await _snapCtrl.forward(from: 0);
+      } finally {
+        _snapCtrl.removeListener(onTick);
+      }
     }
   }
 

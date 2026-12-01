@@ -146,11 +146,16 @@ class ApiService {
       ApiErrors.firstValidationError(data);
 
   Future<List<dynamic>> getRooms() async {
-    final response = await dio.get(
-      "$baseUrl/rooms",
-    );
+    try {
+      final response = await dio.get(
+        "$baseUrl/rooms",
+      );
 
-    return response.data;
+      if (response.statusCode == 200 && response.data is List) {
+        return response.data as List<dynamic>;
+      }
+    } catch (_) {}
+    return [];
   }
 
   Future<List<dynamic>> getEquipment(int roomId) async {

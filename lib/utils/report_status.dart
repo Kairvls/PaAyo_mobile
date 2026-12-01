@@ -4,12 +4,13 @@ import 'package:flutter/material.dart';
 class ReportStatuses {
   static const pending = "Pending";
   static const processing = "Processing";
+  static const inProgressLabel = "In Progress";
   static const forReplacement = "For Replacement";
   static const resolved = "Resolved";
   static const rejected = "Rejected";
   static const closedCancelled = "Closed / Cancelled";
 
-  /// Active-queue tab order.
+  /// Active-queue tab order (API status values).
   static const List<String> active = [
     pending,
     processing,
@@ -27,11 +28,21 @@ class ReportStatuses {
     closedCancelled,
   ];
 
+  /// Display label matching STI-PRISM frontend (`Processing` → `In Progress`).
+  static String label(String? status) {
+    final s = (status ?? "").trim();
+    if (s == processing || s.toLowerCase() == "processing") {
+      return inProgressLabel;
+    }
+    return s;
+  }
+
   static Color color(String status) {
     switch (status) {
       case pending:
         return const Color(0xFFF59E0B);
       case processing:
+      case inProgressLabel:
         return const Color(0xFF7C3AED);
       case forReplacement:
         return const Color(0xFFEA580C);

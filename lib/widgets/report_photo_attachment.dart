@@ -37,17 +37,18 @@ class ReportPhotoAttachment extends StatelessWidget {
       maxWidth: 1600,
       maxHeight: 1600,
     );
-    if (picked == null) return;
+    if (picked == null || !context.mounted) return;
     final accepted = await ProofImage.acceptOrNull(
       File(picked.path),
       maxBytes: maxBytes,
       onInvalid: (msg) {
+        if (!context.mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(behavior: SnackBarBehavior.floating, content: Text(msg)),
         );
       },
     );
-    if (accepted != null) onChanged(accepted);
+    if (accepted != null && context.mounted) onChanged(accepted);
   }
 
   Future<void> _showOptions(BuildContext context) async {

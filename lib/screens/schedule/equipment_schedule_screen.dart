@@ -495,11 +495,16 @@ class _ScheduleFormScreenState extends State<_ScheduleFormScreen> {
 
   Future<void> _pickDate() async {
     final now = DateTime.now();
+    final firstDate = DateTime(now.year - 5);
+    final lastDate = DateTime(now.year + 5);
+    var initial = _nextDate ?? now.add(const Duration(days: 30));
+    if (initial.isBefore(firstDate)) initial = firstDate;
+    if (initial.isAfter(lastDate)) initial = lastDate;
     final picked = await showDatePicker(
       context: context,
-      initialDate: _nextDate ?? now.add(const Duration(days: 30)),
-      firstDate: DateTime(now.year - 1),
-      lastDate: DateTime(now.year + 5),
+      initialDate: initial,
+      firstDate: firstDate,
+      lastDate: lastDate,
       helpText: "Select next date",
       cancelText: "Cancel",
       confirmText: "Confirm",
@@ -610,7 +615,7 @@ class _ScheduleFormScreenState extends State<_ScheduleFormScreen> {
         );
       },
     );
-    if (picked != null) setState(() => _nextDate = picked);
+    if (picked != null && mounted) setState(() => _nextDate = picked);
   }
 
   Future<void> _save() async {
@@ -643,9 +648,8 @@ class _ScheduleFormScreenState extends State<_ScheduleFormScreen> {
               status: _status,
             );
 
-      final ok = res.statusCode == 200 ||
-          res.statusCode == 201 ||
-          (res.data is Map && res.data["success"] == true);
+      final statusOk = res.statusCode == 200 || res.statusCode == 201;
+      final ok = statusOk && (res.data is! Map || res.data["success"] != false);
 
       if (!mounted) return;
       setState(() => _saving = false);

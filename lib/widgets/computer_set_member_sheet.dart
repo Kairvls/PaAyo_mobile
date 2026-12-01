@@ -7,6 +7,7 @@ import '../models/equipment.dart';
 Future<Equipment?> showComputerSetMemberPicker({
   required BuildContext context,
   required ComputerSetScan computerSet,
+  bool enforceReportable = true,
 }) {
   return showModalBottomSheet<Equipment>(
     context: context,
@@ -100,19 +101,22 @@ Future<Equipment?> showComputerSetMemberPicker({
                                     map["member_role"] ??
                                     "")
                                 .toString();
-                            // Match held-equipment gate: explicit can_report,
-                            // else require a room and no block reason.
-                            final canReport = map.containsKey("can_report")
-                                ? (map["can_report"] == true ||
-                                    map["can_report"] == 1)
-                                : ((map["room_id"]?.toString() ?? "")
-                                        .trim()
-                                        .isNotEmpty &&
-                                    (map["report_block_reason"]
-                                                ?.toString()
-                                                .trim() ??
-                                            "")
-                                        .isEmpty);
+                            // In report flow, enforce can_report / room_id gate.
+                            // In maintenance scan flow, all set members remain selectable.
+                            final canReport = !enforceReportable
+                                ? true
+                                : (map.containsKey("can_report")
+                                    ? (map["can_report"] == true ||
+                                        map["can_report"] == 1)
+                                    : (((map["room_id"]?.toString() ?? "")
+                                                .trim()
+                                                .isNotEmpty ||
+                                            e.room != "—") &&
+                                        (map["report_block_reason"]
+                                                    ?.toString()
+                                                    .trim() ??
+                                                "")
+                                            .isEmpty));
                             final block =
                                 map["report_block_reason"]?.toString().trim() ??
                                     "";

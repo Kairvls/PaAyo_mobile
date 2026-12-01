@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../models/equipment.dart';
 import '../../models/equipment_full_profile.dart';
 import '../../services/maintenance_service.dart';
+import '../../utils/equipment_status.dart';
 import '../../widgets/equipment_full_profile_view.dart';
 import '../qr/qr_scanner_screen.dart';
 
@@ -44,14 +45,8 @@ class _EquipmentDetailsScreenState extends State<EquipmentDetailsScreen> {
     setState(() => _future = _service.getEquipmentProfile(_eq.id));
   }
 
-  Color _statusColor(String status) {
-    final s = status.toLowerCase();
-    if (s.contains("dispose")) return const Color(0xFFEF4444);
-    if (s.contains("replace")) return const Color(0xFFEA580C);
-    if (s.contains("maintenance")) return const Color(0xFFD97706);
-    if (s.contains("borrow")) return const Color(0xFF38BDF8);
-    return const Color(0xFF22C55E);
-  }
+  EquipmentBadgeTone _statusTone(String status) =>
+      EquipmentBadgeTone.forInventoryStatus(status);
 
   Future<void> _copyQr(String qr) async {
     await Clipboard.setData(ClipboardData(text: qr));
@@ -266,82 +261,118 @@ class _EquipmentDetailsScreenState extends State<EquipmentDetailsScreen> {
     final name = pick(profile?.name, _eq.name);
     final category = pick(profile?.category, _eq.category);
     final room = pick(profile?.roomName, _eq.room);
+    final condition = EquipmentConditions.normalize(
+      pick(profile?.conditionStatus, _eq.condition),
+    );
     final status = pick(profile?.inventoryStatus, _eq.status);
     final qr = pick(profile?.qrCode, _eq.qrId);
-    final statusColor = _statusColor(status);
+    final conditionTone = EquipmentBadgeTone.forCondition(condition);
+    final statusTone = _statusTone(status);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    category == "—" ? "Equipment" : category,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: _muted,
-                    ),
+        Text(
+          category == "—" ? "Equipment" : category,
+          style: const TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: _muted,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          name,
+          style: const TextStyle(
+            fontSize: 24,
+            fontWeight: FontWeight.w800,
+            color: _ink,
+            height: 1.15,
+            letterSpacing: -0.5,
+          ),
+        ),
+        if (room != "—") ...[
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              const Icon(Icons.location_on_outlined, size: 14, color: _blue),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  room,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: _blue,
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    name,
-                    style: const TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.w800,
-                      color: _ink,
-                      height: 1.15,
-                      letterSpacing: -0.5,
-                    ),
-                  ),
-                  if (room != "—") ...[
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        const Icon(Icons.location_on_outlined,
-                            size: 14, color: _blue),
-                        const SizedBox(width: 4),
-                        Expanded(
-                          child: Text(
-                            room,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: _blue,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            if (status != "—") ...[
-            const SizedBox(width: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: statusColor.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Text(
-                status,
-                style: TextStyle(
-                  color: statusColor,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
                 ),
               ),
-            ),
             ],
-          ],
-        ),
+          ),
+        ],
+        if (condition.isNotEmpty && condition != "—" || status != "—") ...[
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              if (condition.isNotEmpty && condition != "—")
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: conditionTone.background,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: conditionTone.border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          color: conditionTone.foreground,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        condition,
+                        style: TextStyle(
+                          color: conditionTone.foreground,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (status != "—")
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: statusTone.background,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: statusTone.border),
+                  ),
+                  child: Text(
+                    EquipmentInventoryStatuses.label(status),
+                    style: TextStyle(
+                      color: statusTone.foreground,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
         const SizedBox(height: 16),
         Material(
           color: _blue,

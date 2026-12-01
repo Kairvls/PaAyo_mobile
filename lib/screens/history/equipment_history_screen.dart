@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 
 import '../../models/equipment.dart';
 import '../../services/maintenance_service.dart';
+import '../../utils/report_status.dart';
 
 class EquipmentHistoryScreen extends StatefulWidget {
   final Equipment equipment;
@@ -32,7 +33,9 @@ class _EquipmentHistoryScreenState extends State<EquipmentHistoryScreen> {
     final t = status.toLowerCase();
     if (t.contains("replace")) return const Color(0xFFEA580C);
     if (t.contains("pending")) return const Color(0xFFF59E0B);
-    if (t.contains("processing")) return const Color(0xFF7C3AED);
+    if (t.contains("processing") || t.contains("progress")) {
+      return const Color(0xFF7C3AED);
+    }
     if (t.contains("resolved")) return const Color(0xFF16A34A);
     return const Color(0xFF0EA5E9);
   }
@@ -65,6 +68,27 @@ class _EquipmentHistoryScreenState extends State<EquipmentHistoryScreen> {
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());
+          }
+
+          if (snapshot.hasError) {
+            return Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    "Couldn't load maintenance history.",
+                    style: TextStyle(color: _muted),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    onPressed: () => setState(() {
+                      _future = _service.getHistory(widget.equipment.id);
+                    }),
+                    child: const Text("Retry"),
+                  ),
+                ],
+              ),
+            );
           }
 
           final records = snapshot.data ?? [];
@@ -220,7 +244,7 @@ class _TimelineTile extends StatelessWidget {
                           children: [
                             Expanded(
                               child: Text(
-                                record.status,
+                                ReportStatuses.label(record.status),
                                 style: const TextStyle(
                                   fontSize: 15.5,
                                   fontWeight: FontWeight.w800,
