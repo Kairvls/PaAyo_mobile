@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import '../../models/semester_inspection.dart';
 import '../../services/semester_inspection_service.dart';
 import '../../utils/input_limits.dart';
+import '../../utils/semester_inspection_ui.dart';
 
 class SemesterInspectScreen extends StatefulWidget {
   final int campaignId;
@@ -17,12 +18,7 @@ class SemesterInspectScreen extends StatefulWidget {
     super.key,
     required this.campaignId,
     required this.item,
-    this.conditions = const [
-      "OK",
-      "Malfunctioning",
-      "Defective",
-      "Destroyed",
-    ],
+    this.conditions = SemesterInspectionConditions.all,
   });
 
   @override
@@ -50,7 +46,9 @@ class _SemesterInspectScreenState extends State<SemesterInspectScreen> {
   void initState() {
     super.initState();
     _condition = widget.item.condition ??
-        (widget.conditions.isNotEmpty ? widget.conditions.first : "OK");
+        (widget.conditions.isNotEmpty
+            ? widget.conditions.first
+            : SemesterInspectionConditions.ok);
     if (widget.item.findings != null) {
       _findings.text = widget.item.findings!;
     }
@@ -145,8 +143,8 @@ class _SemesterInspectScreenState extends State<SemesterInspectScreen> {
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
+    final tagLabel = formatEquipmentAssetTag(item.assetTag);
     final meta = [
-      if ((item.assetTag ?? "").isNotEmpty) item.assetTag!,
       if (item.room.isNotEmpty) item.room,
       if (item.category.isNotEmpty) item.category,
     ].join(" · ");
@@ -211,6 +209,18 @@ class _SemesterInspectScreenState extends State<SemesterInspectScreen> {
                               letterSpacing: -0.2,
                             ),
                           ),
+                          if (tagLabel.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              tagLabel,
+                              style: const TextStyle(
+                                color: _muted,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 0.2,
+                              ),
+                            ),
+                          ],
                           if (meta.isNotEmpty) ...[
                             const SizedBox(height: 4),
                             Text(
@@ -261,6 +271,7 @@ class _SemesterInspectScreenState extends State<SemesterInspectScreen> {
                       runSpacing: 8,
                       children: widget.conditions.map((c) {
                         final selected = _condition == c;
+                        final tone = SemesterInspectionTones.forCondition(c);
                         return GestureDetector(
                           onTap: () => setState(() => _condition = c),
                           child: AnimatedContainer(
@@ -270,10 +281,14 @@ class _SemesterInspectScreenState extends State<SemesterInspectScreen> {
                               vertical: 10,
                             ),
                             decoration: BoxDecoration(
-                              color: selected ? _blue : Colors.white,
+                              color: selected
+                                  ? tone.foreground
+                                  : tone.background,
                               borderRadius: BorderRadius.circular(999),
                               border: Border.all(
-                                color: selected ? _blue : _fieldBorder,
+                                color: selected
+                                    ? tone.foreground
+                                    : tone.border,
                               ),
                             ),
                             child: Text(
@@ -281,7 +296,9 @@ class _SemesterInspectScreenState extends State<SemesterInspectScreen> {
                               style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w700,
-                                color: selected ? Colors.white : _muted,
+                                color: selected
+                                    ? Colors.white
+                                    : tone.foreground,
                               ),
                             ),
                           ),
@@ -425,7 +442,7 @@ class _SemesterInspectScreenState extends State<SemesterInspectScreen> {
                         ),
                       ),
                       subtitle: const Text(
-                        "OK→Good · Malfunctioning→Under Maintenance · Defective/Destroyed→For Replacement",
+                        SemesterInspectionConditions.applyStatusHint,
                         style: TextStyle(fontSize: 12, color: _muted),
                       ),
                     ),

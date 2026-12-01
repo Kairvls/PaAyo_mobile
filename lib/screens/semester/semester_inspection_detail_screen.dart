@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/semester_inspection.dart';
 import '../../services/semester_inspection_service.dart';
+import '../../utils/semester_inspection_ui.dart';
 import '../qr/qr_scanner_screen.dart';
 import 'semester_inspect_screen.dart';
 
@@ -28,12 +29,7 @@ class _SemesterInspectionDetailScreenState
   String _filter = "pending";
   String? _room;
   late Future<SemesterCampaignDetail> _future;
-  List<String> _conditions = const [
-    "OK",
-    "Malfunctioning",
-    "Defective",
-    "Destroyed",
-  ];
+  List<String> _conditions = SemesterInspectionConditions.all;
 
   @override
   void initState() {
@@ -336,6 +332,21 @@ class _SemesterInspectionDetailScreenState
                     separatorBuilder: (_, _) => const SizedBox(height: 8),
                     itemBuilder: (context, index) {
                       final item = items[index];
+                      final tone = SemesterInspectionTones.forItemStatus(
+                        isPending: item.isPending,
+                        condition: item.condition,
+                      );
+                      final badgeLabel = item.isPending
+                          ? "Pending"
+                          : (item.condition?.trim().isNotEmpty == true
+                              ? item.condition!
+                              : "Inspected");
+                      final tagLabel =
+                          formatEquipmentAssetTag(item.assetTag);
+                      final meta = [
+                        if (item.room.isNotEmpty) item.room,
+                        if (tagLabel.isNotEmpty) tagLabel,
+                      ].join(" · ");
                       return Material(
                         color: Colors.white,
                         borderRadius: BorderRadius.circular(14),
@@ -351,9 +362,7 @@ class _SemesterInspectionDetailScreenState
                                   height: 10,
                                   decoration: BoxDecoration(
                                     shape: BoxShape.circle,
-                                    color: item.isPending
-                                        ? const Color(0xFFF59E0B)
-                                        : const Color(0xFF16A34A),
+                                    color: tone.foreground,
                                   ),
                                 ),
                                 const SizedBox(width: 12),
@@ -369,19 +378,37 @@ class _SemesterInspectionDetailScreenState
                                           color: _ink,
                                         ),
                                       ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        [
-                                          if (item.room.isNotEmpty) item.room,
-                                          if ((item.assetTag ?? "").isNotEmpty)
-                                            item.assetTag!,
-                                          item.status,
-                                          if (item.condition != null)
-                                            item.condition!,
-                                        ].join(" · "),
-                                        style: const TextStyle(
-                                          color: _muted,
-                                          fontSize: 12,
+                                      if (meta.isNotEmpty) ...[
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          meta,
+                                          style: const TextStyle(
+                                            color: _muted,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ],
+                                      const SizedBox(height: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 3,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: tone.background,
+                                          borderRadius:
+                                              BorderRadius.circular(999),
+                                          border: Border.all(
+                                            color: tone.border,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          badgeLabel,
+                                          style: TextStyle(
+                                            color: tone.foreground,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -419,10 +446,12 @@ class _FilterChip extends StatelessWidget {
     required this.onTap,
   });
 
+  static const _blue = Color(0xFF0025CC);
+
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: selected ? const Color(0xFF0F172A) : Colors.white,
+      color: selected ? _blue : Colors.white,
       borderRadius: BorderRadius.circular(999),
       child: InkWell(
         onTap: onTap,
@@ -432,9 +461,7 @@ class _FilterChip extends StatelessWidget {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
-              color: selected
-                  ? const Color(0xFF0F172A)
-                  : const Color(0xFFE2E8F0),
+              color: selected ? _blue : const Color(0xFFE2E8F0),
             ),
           ),
           child: Text(

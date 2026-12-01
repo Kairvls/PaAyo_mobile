@@ -45,9 +45,9 @@ class _HomeScreenState extends State<HomeScreen>
   static const _actions = [
     _HomeAction(
       eyebrow:  "REPORT",
-      headline: "Report Damaged\nEquipment",
+      headline: "Report Equipment\nProblem",
       subtitle: "Let us know about broken furniture,\nfaulty lights, or malfunctioning tech.",
-      cta:      "Report an Issue",
+      cta:      "Report problem",
       route:    "/report",
       image:    "assets/images/report_issue_full_bleed.png",
       icon:     Icons.assignment_outlined,

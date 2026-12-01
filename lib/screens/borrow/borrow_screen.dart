@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../../models/borrowing.dart';
+import '../../widgets/teacher_flow_switcher.dart';
 import '../../services/api_service.dart';
 import '../../utils/api_errors.dart';
 import '../../utils/input_limits.dart';
@@ -13,7 +14,10 @@ import '../qr/qr_scanner_screen.dart';
 /// Public landing borrow flow (web teacher-borrow parity):
 /// PIN → request form (catalog, schedule 9–5, location, purpose) → success / status.
 class BorrowScreen extends StatefulWidget {
-  const BorrowScreen({super.key});
+  /// When true (and a reporter token exists), skip PIN and load the form.
+  final bool startInForm;
+
+  const BorrowScreen({super.key, this.startInForm = false});
 
   @override
   State<BorrowScreen> createState() => _BorrowScreenState();
@@ -71,6 +75,10 @@ class _BorrowScreenState extends State<BorrowScreen>
   _BorrowPhase _phase = _BorrowPhase.pin;
   bool _busy = false;
   String? _error;
+  /// In-place Report/Borrow selection on the PIN gate (no route swap on swipe).
+  TeacherPinFlow _gateFlow = TeacherPinFlow.borrow;
+  /// When true, dispose must not clear token — session continues on Report.
+  bool _handoffReporterSession = false;
 
   bool showPin = false;
   bool showForgotPin = false;
@@ -85,7 +93,15 @@ class _BorrowScreenState extends State<BorrowScreen>
   BorrowCaution _caution = BorrowCaution.fromJson(null);
   List<BorrowCatalogItem> _catalog = const [];
   final Map<int, int> _cart = {};
+  /// Collapsible "Equipment to borrow" list (report-style cart).
+  bool _showCart = false;
+  /// Find equipment (room filter + search + list); user-controlled.
+  bool _showCatalog = true;
+  /// Schedule stays open by default; user can collapse anytime.
+  bool _showSchedule = true;
   String _roomFilter = "";
+  final ScrollController _catalogScroll = ScrollController();
+  bool _catalogAtEnd = false;
 
   DateTime _claimDate = DateTime.now();
   TimeOfDay _claimTime = const TimeOfDay(hour: 9, minute: 0);
@@ -113,10 +129,79 @@ class _BorrowScreenState extends State<BorrowScreen>
     _pinFocus.addListener(() {
       if (mounted) setState(() {});
     });
+    _catalogScroll.addListener(() => _syncCatalogScrollHint());
+    if (widget.startInForm && _api.hasReporterToken) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadBootstrap(afterPin: true);
+      });
+    }
+  }
+
+  void _syncCatalogScrollHint([ScrollMetrics? metrics]) {
+    if (!mounted) return;
+    final m = metrics ??
+        (_catalogScroll.hasClients ? _catalogScroll.position : null);
+    if (m == null) return;
+    // Hide once the last row is in view (not only at exact max offset).
+    final atEnd = m.maxScrollExtent <= 0 || m.extentAfter <= 56;
+    if (atEnd != _catalogAtEnd) {
+      setState(() => _catalogAtEnd = atEnd);
+    }
+  }
+
+  void _resetCatalogScrollHint() {
+    _catalogAtEnd = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_catalogScroll.hasClients) {
+        _catalogScroll.jumpTo(0);
+      }
+      _syncCatalogScrollHint();
+    });
+  }
+
+  Future<void> _openRoomPicker() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final rooms = _roomOptions;
+    if (rooms.isEmpty) return;
+
+    final roomCounts = <String, int>{};
+    var totalAvailable = 0;
+    for (final item in _catalog) {
+      if (item.available <= 0) continue;
+      final room = item.room.trim();
+      if (room.isEmpty) continue;
+      roomCounts[room] = (roomCounts[room] ?? 0) + item.available;
+      totalAvailable += item.available;
+    }
+
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) {
+        return _RoomPickerSheet(
+          rooms: rooms,
+          current: _roomFilter,
+          roomCounts: roomCounts,
+          totalAvailable: totalAvailable,
+        );
+      },
+    );
+
+    if (!mounted || selected == null) return;
+    setState(() {
+      _roomFilter = selected;
+      _resetCatalogScrollHint();
+    });
   }
 
   @override
   void dispose() {
+    _catalogScroll.dispose();
     _employeeId.dispose();
     _pin.dispose();
     _forgotId.dispose();
@@ -125,7 +210,10 @@ class _BorrowScreenState extends State<BorrowScreen>
     _purpose.dispose();
     _pinFocus.dispose();
     _pinShake.dispose();
-    _api.clearReporterToken();
+    // Keep token when handing off to Report after PIN verify.
+    if (!_handoffReporterSession) {
+      _api.clearReporterToken();
+    }
     super.dispose();
   }
 
@@ -173,6 +261,26 @@ class _BorrowScreenState extends State<BorrowScreen>
         isVerifyingPin = false;
         showPin = false;
       });
+
+      // Swipe may have selected Report — hand off after verify only.
+      if (_gateFlow == TeacherPinFlow.report) {
+        if (!mounted) return;
+        final name = _borrower?.name ??
+            (result["reporter"] is Map
+                ? (result["reporter"]["reporter_full_name"]?.toString() ?? "")
+                : "");
+        _handoffReporterSession = true;
+        await Navigator.of(context).pushReplacementNamed(
+          "/report",
+          arguments: {
+            "startVerified": true,
+            "employeeId": _employeeId.text.trim(),
+            "reporterName": name,
+          },
+        );
+        return;
+      }
+
       await _loadBootstrap(afterPin: true);
       return;
     }
@@ -400,7 +508,7 @@ class _BorrowScreenState extends State<BorrowScreen>
 
   Future<void> _submit() async {
     if (_cart.isEmpty) {
-      setState(() => _error = "Add at least one item to borrow.");
+      setState(() => _error = "Add at least one equipment to borrow.");
       return;
     }
     final location = _location.text.trim();
@@ -637,6 +745,9 @@ class _BorrowScreenState extends State<BorrowScreen>
   List<BorrowCatalogItem> get _filteredCatalog {
     final q = _search.text.trim().toLowerCase();
     return _catalog.where((e) {
+      // Match web teacher-borrow: only available units not already in the cart.
+      if (e.available <= 0) return false;
+      if (_cart.containsKey(e.id)) return false;
       if (_roomFilter.isNotEmpty && e.room != _roomFilter) return false;
       if (q.isEmpty) return true;
       return e.name.toLowerCase().contains(q) ||
@@ -646,6 +757,43 @@ class _BorrowScreenState extends State<BorrowScreen>
           e.brand.toLowerCase().contains(q) ||
           e.model.toLowerCase().contains(q);
     }).toList();
+  }
+
+  /// Catalog / cart subtitle — mirrors web `meta(item)`.
+  static String catalogMeta(BorrowCatalogItem item) {
+    final isBulk =
+        item.tracking == "Bulk" || item.available > 1;
+    final brandModel = [
+      if (item.brand.trim().isNotEmpty) item.brand.trim(),
+      if (item.model.trim().isNotEmpty) item.model.trim(),
+    ].join(" ");
+    return [
+      if (isBulk) "Bulk lot",
+      if (item.assetTag.isNotEmpty) item.assetTag,
+      if (item.serial.isNotEmpty) "SN ${item.serial}",
+      if (brandModel.isNotEmpty) brandModel,
+      if (item.room.isNotEmpty) item.room,
+      if (isBulk) "${item.available} available",
+      if (item.pending > 0) "${item.pending} pending",
+    ].join(" · ");
+  }
+
+  void _clearFromCart(int id) {
+    setState(() => _cart.remove(id));
+  }
+
+  void _setCartQty(BorrowCatalogItem item, int qty) {
+    final max = item.available;
+    var next = qty;
+    if (next < 1) {
+      _clearFromCart(item.id);
+      return;
+    }
+    if (next > max) next = max;
+    setState(() {
+      _cart[item.id] = next;
+      _error = null;
+    });
   }
 
   /// Returns null on success, otherwise a short user-facing reason.
@@ -659,6 +807,7 @@ class _BorrowScreenState extends State<BorrowScreen>
     }
     setState(() {
       _cart[item.id] = current + 1;
+      // Leave cart expand/collapse to the user — Add must not force it open.
       _error = null;
     });
     if (announce && mounted) {
@@ -765,7 +914,7 @@ class _BorrowScreenState extends State<BorrowScreen>
   void _removeFromCart(int id) {
     final current = _cart[id] ?? 0;
     if (current <= 1) {
-      setState(() => _cart.remove(id));
+      _clearFromCart(id);
     } else {
       setState(() => _cart[id] = current - 1);
     }
@@ -888,26 +1037,193 @@ class _BorrowScreenState extends State<BorrowScreen>
     }
   }
 
+  bool get _formDirty {
+    if (_phase != _BorrowPhase.form) return false;
+    if (_cart.isNotEmpty) return true;
+    if (_location.text.trim().isNotEmpty) return true;
+    if (_purpose.text.trim().isNotEmpty) return true;
+    if (_search.text.trim().isNotEmpty) return true;
+    if (_roomFilter.isNotEmpty) return true;
+    return false;
+  }
+
+  /// Leave the borrow form for PIN verify (phase 1), not home.
+  void _returnToPinGate() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    _api.clearReporterToken();
+    _employeeId.clear();
+    _pin.clear();
+    setState(() {
+      _phase = _BorrowPhase.pin;
+      _borrower = null;
+      _catalog = const [];
+      _caution = BorrowCaution.fromJson(null);
+      _cart.clear();
+      _location.clear();
+      _purpose.clear();
+      _search.clear();
+      _roomFilter = "";
+      _showCart = false;
+      _showCatalog = true;
+      _showSchedule = true;
+      _error = null;
+      showForgotPin = false;
+      showPin = false;
+      gateMessage = null;
+    });
+  }
+
+  Future<void> _requestClose() async {
+    if (_busy) return;
+
+    // Already on gate / success / status — leave the borrow module.
+    if (_phase != _BorrowPhase.form) {
+      if (mounted) Navigator.of(context).maybePop();
+      return;
+    }
+
+    if (_formDirty) {
+      final discard = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) {
+          return Dialog(
+            backgroundColor: Colors.white,
+            elevation: 0,
+            insetPadding: const EdgeInsets.symmetric(horizontal: 36),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 22, 20, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFF7ED),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFFED7AA)),
+                    ),
+                    child: const Icon(
+                      Icons.warning_amber_rounded,
+                      color: Color(0xFFEA580C),
+                      size: 22,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  const Text(
+                    "Discard changes?",
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: _ink,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    "You'll need to verify again. Your borrow list and "
+                    "details will be erased.",
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: _muted,
+                      height: 1.35,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () =>
+                              Navigator.of(dialogContext).pop(false),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: _ink,
+                            side: const BorderSide(color: Color(0xFFE2E8F0)),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            minimumSize: const Size.fromHeight(42),
+                          ),
+                          child: const Text(
+                            "Cancel",
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton(
+                          onPressed: () =>
+                              Navigator.of(dialogContext).pop(true),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFFE11D48),
+                            foregroundColor: Colors.white,
+                            elevation: 0,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            minimumSize: const Size.fromHeight(42),
+                          ),
+                          child: const Text(
+                            "Discard",
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+
+      if (!mounted) return;
+      FocusManager.instance.primaryFocus?.unfocus();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) FocusManager.instance.primaryFocus?.unfocus();
+      });
+      if (discard != true) return;
+    }
+
+    _returnToPinGate();
+  }
+
   @override
   Widget build(BuildContext context) {
     final topInset = MediaQuery.of(context).padding.top;
 
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: const SystemUiOverlayStyle(
-        statusBarColor: Colors.transparent,
-        statusBarIconBrightness: Brightness.dark,
-        statusBarBrightness: Brightness.light,
-        systemNavigationBarColor: Colors.white,
-        systemNavigationBarIconBrightness: Brightness.dark,
-      ),
-      child: Scaffold(
-        backgroundColor: _page,
-        body: switch (_phase) {
-          _BorrowPhase.pin => _buildGate(topInset),
-          _BorrowPhase.form => _buildForm(topInset),
-          _BorrowPhase.success => _buildSuccess(topInset),
-          _BorrowPhase.status => _buildStatus(topInset),
-        },
+    return PopScope(
+      // Form close goes to PIN gate; only leave the module from other phases.
+      canPop: _phase != _BorrowPhase.form,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        await _requestClose();
+      },
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: const SystemUiOverlayStyle(
+          statusBarColor: Colors.transparent,
+          statusBarIconBrightness: Brightness.dark,
+          statusBarBrightness: Brightness.light,
+          systemNavigationBarColor: Colors.white,
+          systemNavigationBarIconBrightness: Brightness.dark,
+        ),
+        child: Scaffold(
+          backgroundColor: _page,
+          body: switch (_phase) {
+            _BorrowPhase.pin => _buildGate(topInset),
+            _BorrowPhase.form => _buildForm(topInset),
+            _BorrowPhase.success => _buildSuccess(topInset),
+            _BorrowPhase.status => _buildStatus(topInset),
+          },
+        ),
       ),
     );
   }
@@ -918,6 +1234,10 @@ class _BorrowScreenState extends State<BorrowScreen>
     VoidCallback? onSecondary,
     IconData? secondaryIcon,
     String? secondaryTooltip,
+    int secondaryBadgeCount = 0,
+    bool secondaryNotice = false,
+    VoidCallback? onClose,
+    bool showClose = true,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -938,11 +1258,11 @@ class _BorrowScreenState extends State<BorrowScreen>
               ],
             ),
             child: const Text(
-              "EQUIPMENT BORROW",
+              "BORROW EQUIPMENT",
               style: TextStyle(
                 fontSize: 10,
                 fontWeight: FontWeight.w800,
-                letterSpacing: 0.8,
+                letterSpacing: 0.2,
                 color: _ink,
               ),
             ),
@@ -981,6 +1301,87 @@ class _BorrowScreenState extends State<BorrowScreen>
               ),
             ),
             if (onSecondary != null) ...[
+              Tooltip(
+                message: secondaryTooltip ?? "",
+                child: SizedBox(
+                  width: 40,
+                  height: 40,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Positioned(
+                        left: 2,
+                        top: 2,
+                        child: Material(
+                          color: secondaryNotice
+                              ? const Color(0xFFFFF7ED)
+                              : Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            side: BorderSide(
+                              color: secondaryNotice
+                                  ? const Color(0xFFFDBA74)
+                                  : const Color(0xFFE8ECF4),
+                            ),
+                          ),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: onSecondary,
+                            child: SizedBox(
+                              width: 36,
+                              height: 36,
+                              child: Icon(
+                                secondaryIcon ?? Icons.receipt_long_rounded,
+                                size: 18,
+                                color: secondaryNotice
+                                    ? const Color(0xFFEA580C)
+                                    : _blue,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (secondaryBadgeCount > 0)
+                        Positioned(
+                          right: 0,
+                          top: 0,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                            ),
+                            constraints: const BoxConstraints(
+                              minWidth: 18,
+                              minHeight: 18,
+                            ),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEA580C),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: Colors.white,
+                                width: 1.5,
+                              ),
+                            ),
+                            child: Text(
+                              secondaryBadgeCount > 99
+                                  ? "99+"
+                                  : "$secondaryBadgeCount",
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                                height: 1,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              if (showClose) const SizedBox(width: 8),
+            ],
+            if (showClose)
               Material(
                 color: Colors.white,
                 shape: RoundedRectangleBorder(
@@ -989,55 +1390,46 @@ class _BorrowScreenState extends State<BorrowScreen>
                 ),
                 child: InkWell(
                   borderRadius: BorderRadius.circular(12),
-                  onTap: onSecondary,
-                  child: Tooltip(
-                    message: secondaryTooltip ?? "",
-                    child: SizedBox(
-                      width: 36,
-                      height: 36,
-                      child: Icon(
-                        secondaryIcon ?? Icons.receipt_long_rounded,
-                        size: 18,
-                        color: _blue,
-                      ),
-                    ),
+                  onTap: onClose ?? () => Navigator.maybePop(context),
+                  child: const SizedBox(
+                    width: 36,
+                    height: 36,
+                    child: Icon(Icons.close_rounded, size: 18, color: _ink),
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
-            ],
-            Material(
-              color: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: const BorderSide(color: Color(0xFFE8ECF4)),
-              ),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(12),
-                onTap: () => Navigator.maybePop(context),
-                child: const SizedBox(
-                  width: 36,
-                  height: 36,
-                  child: Icon(Icons.close_rounded, size: 18, color: _ink),
-                ),
-              ),
-            ),
           ],
         ),
       ],
     );
   }
 
-  Widget _sectionTitle(String title, {String? badge}) {
+  Widget _sectionTitle(
+    String title, {
+    String? badge,
+    bool required = false,
+  }) {
     return Row(
       children: [
-        Text(
-          title,
-          style: const TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w700,
-            color: Color(0xFF0F172A),
-            height: 1.25,
+        Text.rich(
+          TextSpan(
+            text: title,
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: Color(0xFF0F172A),
+              height: 1.25,
+            ),
+            children: [
+              if (required)
+                const TextSpan(
+                  text: " *",
+                  style: TextStyle(
+                    color: Color(0xFFEF4444),
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+            ],
           ),
         ),
         if (badge != null) ...[
@@ -1128,6 +1520,579 @@ class _BorrowScreenState extends State<BorrowScreen>
     );
   }
 
+  Widget _borrowCartBox({
+    required int cartCount,
+    required List<({BorrowCatalogItem item, int qty})> cartItems,
+  }) {
+    final summary = cartItems.isEmpty
+        ? "None selected yet · scan or search below"
+        : cartItems.map((e) => e.item.name).join(", ");
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(_radiusSm),
+        border: Border.all(color: _border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(_radiusSm),
+            onTap: () => setState(() => _showCart = !_showCart),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.inventory_2_outlined,
+                    size: 18,
+                    color: _blue,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Text(
+                              "Equipment to borrow",
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: _ink,
+                              ),
+                            ),
+                            const Text(
+                              " *",
+                              style: TextStyle(
+                                color: Color(0xFFEF4444),
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13,
+                              ),
+                            ),
+                            if (cartCount > 0) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 1,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: _blue,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  "$cartCount",
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        if (!_showCart) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            summary,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                              color: _placeholder,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  AnimatedRotation(
+                    turns: _showCart ? 0.5 : 0,
+                    duration: const Duration(milliseconds: 180),
+                    child: const Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      color: _muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            alignment: Alignment.topCenter,
+            child: !_showCart
+                ? const SizedBox(width: double.infinity)
+                : () {
+                    // Exact viewport: 5 full rows, then scroll.
+                    const rowExtent = 64.0;
+                    const visibleRows = 5;
+                    final needsScroll = cartItems.length > visibleRows;
+
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Divider(height: 1, color: _border),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: needsScroll
+                                ? rowExtent * visibleRows
+                                : double.infinity,
+                          ),
+                          child: ListView.builder(
+                            shrinkWrap: !needsScroll,
+                            primary: false,
+                            padding: EdgeInsets.zero,
+                            itemExtent: needsScroll ? rowExtent : null,
+                            physics: needsScroll
+                                ? const ClampingScrollPhysics()
+                                : const NeverScrollableScrollPhysics(),
+                            itemCount: cartItems.length,
+                            itemBuilder: (context, i) {
+                              final entry = cartItems[i];
+                              return DecoratedBox(
+                                decoration: BoxDecoration(
+                                  border: i < cartItems.length - 1
+                                      ? const Border(
+                                          bottom: BorderSide(
+                                            color: _border,
+                                          ),
+                                        )
+                                      : null,
+                                ),
+                                child: _CartRow(
+                                  item: entry.item,
+                                  qty: entry.qty,
+                                  onMinus: () =>
+                                      _removeFromCart(entry.item.id),
+                                  onPlus: () {
+                                    final err = _addToCart(entry.item);
+                                    if (err != null && mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          behavior:
+                                              SnackBarBehavior.floating,
+                                          content: Text(err),
+                                        ),
+                                      );
+                                    }
+                                  },
+                                  onRemove: () =>
+                                      _clearFromCart(entry.item.id),
+                                  onQtyChanged: (qty) =>
+                                      _setCartQty(entry.item, qty),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                        if (needsScroll)
+                          const Padding(
+                            padding: EdgeInsets.fromLTRB(12, 0, 12, 10),
+                            child: Text(
+                              "Scroll for more equipment",
+                              style: TextStyle(
+                                color: Color(0xFF94A3B8),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                      ],
+                    );
+                  }(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _borrowCatalogBox(List<BorrowCatalogItem> filtered) {
+    final roomLabel = _roomFilter.isEmpty ? "All rooms" : _roomFilter;
+    final q = _search.text.trim();
+    final summary = [
+      roomLabel,
+      if (q.isNotEmpty) "“$q”",
+      "${filtered.length} available",
+    ].join(" · ");
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(_radius),
+        border: Border.all(color: _border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            onTap: () => setState(() => _showCatalog = !_showCatalog),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.list_alt_rounded,
+                    size: 18,
+                    color: _blue,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          "Find equipment",
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: _ink,
+                          ),
+                        ),
+                        if (!_showCatalog) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            summary,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                              color: _placeholder,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  AnimatedRotation(
+                    turns: _showCatalog ? 0.5 : 0,
+                    duration: const Duration(milliseconds: 180),
+                    child: const Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      color: _muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            alignment: Alignment.topCenter,
+            child: !_showCatalog
+                ? const SizedBox(width: double.infinity)
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Divider(height: 1, thickness: 1, color: _border),
+                      if (_roomOptions.isNotEmpty) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                          child: _RoomFilterChip(
+                            label: roomLabel,
+                            filtered: _roomFilter.isNotEmpty,
+                            onTap: _busy ? null : _openRoomPicker,
+                            onClear: _roomFilter.isEmpty
+                                ? null
+                                : () => setState(() {
+                                      _roomFilter = "";
+                                      _resetCatalogScrollHint();
+                                    }),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          12,
+                          _roomOptions.isEmpty ? 12 : 0,
+                          12,
+                          10,
+                        ),
+                        child: TextField(
+                          controller: _search,
+                          maxLength: InputLimits.search,
+                          textInputAction: TextInputAction.search,
+                          inputFormatters: [
+                            LengthLimitingTextInputFormatter(
+                              InputLimits.search,
+                            ),
+                          ],
+                          buildCounter: (
+                            context, {
+                            required currentLength,
+                            required isFocused,
+                            maxLength,
+                          }) =>
+                              null,
+                          onChanged: (_) => setState(() {
+                            _resetCatalogScrollHint();
+                          }),
+                          onSubmitted: (_) =>
+                              FocusManager.instance.primaryFocus?.unfocus(),
+                          decoration: _fieldDecoration(
+                            hintText: "Search name, tag, or serial",
+                            prefixIcon: const Icon(
+                              Icons.search_rounded,
+                              color: _muted,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const Divider(height: 1, thickness: 1, color: _border),
+                      () {
+                        final shown = filtered.take(40).toList();
+                        if (shown.isEmpty) {
+                          return const Padding(
+                            padding: EdgeInsets.symmetric(
+                              vertical: 28,
+                              horizontal: 16,
+                            ),
+                            child: Center(
+                              child: Text(
+                                "No matching equipment available.",
+                                style: TextStyle(
+                                  color: _muted,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                            ),
+                          );
+                        }
+
+                        // Exact viewport: 3 full rows, then scroll (no overflow).
+                        const rowExtent = 64.0;
+                        const visibleRows = 3;
+                        final needsScroll = shown.length > visibleRows;
+
+                        return Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxHeight: needsScroll
+                                    ? rowExtent * visibleRows
+                                    : double.infinity,
+                              ),
+                              child: NotificationListener<ScrollNotification>(
+                                onNotification: (notification) {
+                                  _syncCatalogScrollHint(
+                                    notification.metrics,
+                                  );
+                                  return false;
+                                },
+                                child: ListView.builder(
+                                  controller:
+                                      needsScroll ? _catalogScroll : null,
+                                  shrinkWrap: !needsScroll,
+                                  primary: false,
+                                  padding: EdgeInsets.zero,
+                                  itemExtent: needsScroll ? rowExtent : null,
+                                  physics: needsScroll
+                                      ? const ClampingScrollPhysics()
+                                      : const NeverScrollableScrollPhysics(),
+                                  itemCount: shown.length,
+                                  itemBuilder: (context, i) {
+                                    final item = shown[i];
+                                    return DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        border: i < shown.length - 1
+                                            ? const Border(
+                                                bottom: BorderSide(
+                                                  color: _border,
+                                                ),
+                                              )
+                                            : null,
+                                      ),
+                                      child: _CatalogTile(
+                                        item: item,
+                                        onAdd: () {
+                                          final err = _addToCart(
+                                            item,
+                                            announce: true,
+                                          );
+                                          if (err != null && mounted) {
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                              SnackBar(
+                                                behavior: SnackBarBehavior
+                                                    .floating,
+                                                content: Text(err),
+                                              ),
+                                            );
+                                          }
+                                        },
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ),
+                            if (needsScroll && !_catalogAtEnd)
+                              const Padding(
+                                padding: EdgeInsets.fromLTRB(12, 0, 12, 10),
+                                child: Text(
+                                  "Scroll for more equipment",
+                                  style: TextStyle(
+                                    color: Color(0xFF94A3B8),
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        );
+                      }(),
+                    ],
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _borrowScheduleBox() {
+    final summary =
+        "Claim ${_fmtDay(_claimDate)}, ${_fmtTime(_claimTime)} · "
+        "Return ${_fmtDay(_returnDate)}, ${_fmtTime(_returnTime)}";
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(_radiusSm),
+        border: Border.all(color: _border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(_radiusSm),
+            onTap: () => setState(() => _showSchedule = !_showSchedule),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.event_available_outlined,
+                    size: 18,
+                    color: _blue,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text.rich(
+                          TextSpan(
+                            text: "Schedule",
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: _ink,
+                            ),
+                            children: [
+                              TextSpan(
+                                text: " *",
+                                style: TextStyle(
+                                  color: Color(0xFFEF4444),
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (!_showSchedule) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            summary,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                              color: _placeholder,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  AnimatedRotation(
+                    turns: _showSchedule ? 0.5 : 0,
+                    duration: const Duration(milliseconds: 180),
+                    child: const Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      color: _muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            alignment: Alignment.topCenter,
+            child: !_showSchedule
+                ? const SizedBox(width: double.infinity)
+                : Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          "Equipment claiming and returns are available from 9:00 AM to 5:00 PM (30-min slots).",
+                          style: TextStyle(
+                            color: _muted,
+                            fontSize: 12.5,
+                            height: 1.35,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _DateTimeChip(
+                                title: "Claim",
+                                isRequired: true,
+                                day: _fmtDay(_claimDate),
+                                time: _fmtTime(_claimTime),
+                                onDay: () => _pickDay(claim: true),
+                                onTime: () => _pickSlot(claim: true),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: _DateTimeChip(
+                                title: "Return by",
+                                isRequired: true,
+                                day: _fmtDay(_returnDate),
+                                time: _fmtTime(_returnTime),
+                                onDay: () => _pickDay(claim: false),
+                                onTime: () => _pickSlot(claim: false),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _scanQrButton() {
     final enabled = !_busy;
     return Material(
@@ -1193,113 +2158,122 @@ class _BorrowScreenState extends State<BorrowScreen>
     );
   }
 
-  /// Same PIN gate design as Report — amber badge, shield, 6-slot PIN, forgot flow.
+  /// Same PIN gate design as Report — shield, 6-slot PIN, forgot flow.
   Widget _buildGate(double topInset) {
-    return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(20, topInset + 16, 20, 32),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                decoration: BoxDecoration(
-                  color: _amber,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: const Text(
-                  "EQUIPMENT BORROW",
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.8,
-                    color: _ink,
+    return TeacherFlowGateShell(
+      current: _gateFlow,
+      enabled: !isVerifyingPin && !isSendingForgot,
+      blue: _blue,
+      ink: _ink,
+      muted: _muted,
+      border: _border,
+      onFlowChanged: (flow) => setState(() => _gateFlow = flow),
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(20, topInset + 16, 20, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Spacer(),
+                Material(
+                  color: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: const BorderSide(color: Color(0xFFE8ECF4)),
                   ),
-                ),
-              ),
-              const Spacer(),
-              Material(
-                color: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: const BorderSide(color: Color(0xFFE8ECF4)),
-                ),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () => Navigator.maybePop(context),
-                  child: const SizedBox(
-                    width: 36,
-                    height: 36,
-                    child: Icon(
-                      Icons.close_rounded,
-                      size: 18,
-                      color: Color(0xFF6B7280),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => Navigator.maybePop(context),
+                    child: const SizedBox(
+                      width: 36,
+                      height: 36,
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 18,
+                        color: Color(0xFF6B7280),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 22),
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: _blue,
-              borderRadius: BorderRadius.circular(14),
-              boxShadow: [
-                BoxShadow(
-                  color: _blue.withValues(alpha: 0.22),
-                  blurRadius: 18,
-                  offset: const Offset(0, 8),
-                ),
               ],
             ),
-            child: const Icon(
-              Icons.shield_outlined,
-              color: Colors.white,
-              size: 22,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            showForgotPin ? "Forgot your PIN?" : "Verify it's you",
-            style: const TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.4,
-              color: _ink,
-            ),
-          ),
-          if (showForgotPin) ...[
-            const SizedBox(height: 6),
-            const Text(
-              "We'll email you a link to set a new PIN.",
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w500,
-                color: _muted,
-                height: 1.4,
+            const SizedBox(height: 12),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              transitionBuilder: (child, animation) {
+                return FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(
+                    position: Tween<Offset>(
+                      begin: const Offset(0.04, 0),
+                      end: Offset.zero,
+                    ).animate(animation),
+                    child: child,
+                  ),
+                );
+              },
+              child: Text(
+                TeacherFlowGateShell.titleFor(_gateFlow),
+                key: ValueKey(_gateFlow),
+                style: const TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.5,
+                  height: 1.15,
+                  color: _ink,
+                ),
               ),
             ),
-          ],
-          const SizedBox(height: 24),
-          if (showForgotPin) ..._forgotPinFields() else ..._verifyFields(),
-          const SizedBox(height: 24),
-          Text(
-            showForgotPin
-                ? "No email on file? Ask the maintenance office to reset your PIN."
-                : "No PIN yet? Check your email or ask the maintenance office.",
-            style: const TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
-              color: _placeholder,
-              height: 1.45,
+            const SizedBox(height: 22),
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: _blue,
+                borderRadius: BorderRadius.circular(14),
+                boxShadow: [
+                  BoxShadow(
+                    color: _blue.withValues(alpha: 0.22),
+                    blurRadius: 18,
+                    offset: const Offset(0, 8),
+                  ),
+                ],
+              ),
+              child: const Icon(
+                Icons.shield_outlined,
+                color: Colors.white,
+                size: 22,
+              ),
             ),
-          ),
-        ],
+            const SizedBox(height: 16),
+            Text(
+              showForgotPin ? "Forgot your PIN?" : "Verify it's you",
+              style: const TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.3,
+                color: _ink,
+              ),
+            ),
+            if (showForgotPin) ...[
+              const SizedBox(height: 6),
+              const Text(
+                "We'll email you a link to set a new PIN.",
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w500,
+                  color: _muted,
+                  height: 1.4,
+                ),
+              ),
+            ],
+            const SizedBox(height: 24),
+            if (showForgotPin) ..._forgotPinFields() else ..._verifyFields(),
+          ],
+        ),
       ),
     );
   }
@@ -1735,18 +2709,19 @@ class _BorrowScreenState extends State<BorrowScreen>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _pageHeader(
-            title: "Request equipment",
+            title: "Borrow equipment",
             icon: Icons.handshake_outlined,
             onSecondary: _busy ? null : _loadStatus,
             secondaryIcon: Icons.receipt_long_rounded,
-            secondaryTooltip: "My slips",
+            secondaryTooltip: _caution.hasAny
+                ? "You still have equipment borrowed"
+                : "My slips",
+            secondaryNotice: _caution.hasAny,
+            secondaryBadgeCount: _caution.open,
+            onClose: _requestClose,
           ),
           const SizedBox(height: 14),
           _borrowerCard(),
-          if (_caution.hasAny) ...[
-            const SizedBox(height: 10),
-            _CautionBanner(caution: _caution),
-          ],
           if (_error != null) ...[
             const SizedBox(height: 10),
             Container(
@@ -1767,11 +2742,12 @@ class _BorrowScreenState extends State<BorrowScreen>
               ),
             ),
           ],
+          if (cartItems.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            _borrowCartBox(cartCount: cartCount, cartItems: cartItems),
+          ],
           const SizedBox(height: 18),
-          _sectionTitle(
-            "Items to borrow",
-            badge: cartCount > 0 ? "$cartCount" : null,
-          ),
+          _sectionTitle("Add equipment"),
           const SizedBox(height: 8),
           _scanQrButton(),
           const SizedBox(height: 12),
@@ -1783,7 +2759,7 @@ class _BorrowScreenState extends State<BorrowScreen>
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 10),
                 child: Text(
-                  "or search below",
+                  "or find equipment",
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -1797,175 +2773,11 @@ class _BorrowScreenState extends State<BorrowScreen>
             ],
           ),
           const SizedBox(height: 12),
-          if (_roomOptions.isNotEmpty) ...[
-            DropdownButtonFormField<String>(
-              value: _roomFilter.isEmpty ? "" : _roomFilter,
-              decoration: _fieldDecoration(hintText: "All rooms"),
-              items: [
-                const DropdownMenuItem(
-                  value: "",
-                  child: Text("All rooms"),
-                ),
-                for (final room in _roomOptions)
-                  DropdownMenuItem(value: room, child: Text(room)),
-              ],
-              onChanged: (v) => setState(() => _roomFilter = v ?? ""),
-            ),
-            const SizedBox(height: 8),
-          ],
-          TextField(
-            controller: _search,
-            maxLength: InputLimits.search,
-            inputFormatters: [
-              LengthLimitingTextInputFormatter(InputLimits.search),
-            ],
-            buildCounter: (
-              context, {
-              required currentLength,
-              required isFocused,
-              maxLength,
-            }) =>
-                null,
-            onChanged: (_) => setState(() {}),
-            decoration: _fieldDecoration(
-              hintText: "Search name, tag, serial, brand…",
-              prefixIcon: const Icon(Icons.search_rounded, color: _muted),
-            ),
-          ),
-          const SizedBox(height: 10),
-          if (cartItems.isNotEmpty)
-            Container(
-              width: double.infinity,
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(_radiusSm),
-                border: Border.all(color: _border),
-              ),
-              child: Column(
-                children: [
-                  for (var i = 0; i < cartItems.length; i++) ...[
-                    _CartRow(
-                      item: cartItems[i].item,
-                      qty: cartItems[i].qty,
-                      onMinus: () => _removeFromCart(cartItems[i].item.id),
-                      onPlus: () {
-                        final err = _addToCart(cartItems[i].item);
-                        if (err != null && mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              behavior: SnackBarBehavior.floating,
-                              content: Text(err),
-                            ),
-                          );
-                        }
-                      },
-                    ),
-                    if (i < cartItems.length - 1)
-                      const Divider(height: 1, color: _border),
-                  ],
-                ],
-              ),
-            )
-          else
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: _soft,
-                borderRadius: BorderRadius.circular(_radiusSm),
-                border: Border.all(color: _border),
-              ),
-              child: const Text(
-                "No items selected yet. Scan a QR or tap + below.",
-                style: TextStyle(
-                  color: _muted,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-          const SizedBox(height: 10),
-          Container(
-            width: double.infinity,
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(_radius),
-              border: Border.all(color: _border),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: () {
-              final shown = filtered.take(40).toList();
-              if (shown.isEmpty) {
-                return const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 28, horizontal: 16),
-                  child: Center(
-                    child: Text(
-                      "No equipment matches your search.",
-                      style: TextStyle(color: _muted, fontSize: 13.5),
-                    ),
-                  ),
-                );
-              }
-              return Column(
-                children: [
-                  for (var i = 0; i < shown.length; i++) ...[
-                    _CatalogTile(
-                      item: shown[i],
-                      inCart: _cart[shown[i].id] ?? 0,
-                      onAdd: shown[i].available > 0
-                          ? () {
-                              final err = _addToCart(shown[i]);
-                              if (err != null && mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    behavior: SnackBarBehavior.floating,
-                                    content: Text(err),
-                                  ),
-                                );
-                              }
-                            }
-                          : null,
-                    ),
-                    if (i < shown.length - 1)
-                      const Divider(height: 1, indent: 14, color: _border),
-                  ],
-                ],
-              );
-            }(),
-          ),
+          _borrowCatalogBox(filtered),
           const SizedBox(height: 20),
-          _sectionTitle("Schedule"),
-          const SizedBox(height: 4),
-          const Text(
-            "Claiming and returns are 9:00 AM – 5:00 PM (30-min slots).",
-            style: TextStyle(color: _muted, fontSize: 12.5, height: 1.35),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: _DateTimeChip(
-                  title: "Claim",
-                  day: _fmtDay(_claimDate),
-                  time: _fmtTime(_claimTime),
-                  onDay: () => _pickDay(claim: true),
-                  onTime: () => _pickSlot(claim: true),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _DateTimeChip(
-                  title: "Return by",
-                  day: _fmtDay(_returnDate),
-                  time: _fmtTime(_returnTime),
-                  onDay: () => _pickDay(claim: false),
-                  onTime: () => _pickSlot(claim: false),
-                ),
-              ),
-            ],
-          ),
+          _borrowScheduleBox(),
           const SizedBox(height: 20),
-          _sectionTitle("Location"),
+          _sectionTitle("Location", required: true),
           const SizedBox(height: 8),
           TextField(
             controller: _location,
@@ -1984,12 +2796,12 @@ class _BorrowScreenState extends State<BorrowScreen>
               if (_error != null) setState(() => _error = null);
             },
             decoration: _fieldDecoration(
-              hintText: "Where will this be used?",
+              hintText: "Where the equipment will be used",
               prefixIcon: const Icon(Icons.place_outlined, color: _muted),
             ),
           ),
           const SizedBox(height: 18),
-          _sectionTitle("Notes / Purpose"),
+          _sectionTitle("Purpose", required: true),
           const SizedBox(height: 8),
           TextField(
             controller: _purpose,
@@ -2004,12 +2816,12 @@ class _BorrowScreenState extends State<BorrowScreen>
               maxLength,
             }) =>
                 null,
-            maxLines: 4,
+            maxLines: 3,
             onChanged: (_) {
               if (_error != null) setState(() => _error = null);
             },
             decoration: _fieldDecoration(
-              hintText: "Why do you need this equipment?",
+              hintText: "What will you use this for?",
             ),
           ),
           const SizedBox(height: 28),
@@ -2061,7 +2873,7 @@ class _BorrowScreenState extends State<BorrowScreen>
           const SizedBox(height: 4),
           Center(
             child: TextButton(
-              onPressed: _busy ? null : () => Navigator.maybePop(context),
+              onPressed: _busy ? null : _requestClose,
               child: const Text(
                 "Cancel",
                 style: TextStyle(
@@ -2253,6 +3065,66 @@ class _BorrowScreenState extends State<BorrowScreen>
     );
   }
 
+  Widget _statusOpenLoansNotice() {
+    if (!_caution.hasAny) return const SizedBox.shrink();
+
+    final lines = <String>[
+      if (_caution.overdue > 0)
+        "${_caution.overdue} overdue",
+      if (_caution.borrowedItems.isNotEmpty)
+        "${_caution.borrowedItems.length} still with you",
+    ];
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF7ED),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFFED7AA)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(
+            Icons.info_outline_rounded,
+            color: Color(0xFFEA580C),
+            size: 18,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  "You still have equipment borrowed",
+                  style: TextStyle(
+                    color: Color(0xFF9A3412),
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  lines.isEmpty
+                      ? "Return items on time to keep borrowing available."
+                      : "${lines.join(' · ')}. Return items on time.",
+                  style: const TextStyle(
+                    color: Color(0xFF9A3412),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildStatus(double topInset) {
     return Column(
       children: [
@@ -2261,16 +3133,18 @@ class _BorrowScreenState extends State<BorrowScreen>
           child: _pageHeader(
             title: "Borrow status",
             icon: Icons.receipt_long_rounded,
+            showClose: false,
             onSecondary: _busy
                 ? null
                 : () => setState(() {
                       _phase = _BorrowPhase.form;
                       _error = null;
                     }),
-            secondaryIcon: Icons.add_rounded,
-            secondaryTooltip: "New request",
+            secondaryIcon: Icons.arrow_back_rounded,
+            secondaryTooltip: "Back to request",
           ),
         ),
+        if (!_busy) _statusOpenLoansNotice(),
         if (_busy)
           const Expanded(child: Center(child: CircularProgressIndicator()))
         else if (_slips.isEmpty)
@@ -2349,15 +3223,33 @@ class _BorrowScreenState extends State<BorrowScreen>
                             "Return ${s.expectedReturn}",
                             style: const TextStyle(color: _muted, fontSize: 13),
                           ),
-                        const SizedBox(height: 8),
-                        Text(
-                          s.items.map((it) => "${it.name} ×${it.qty}").join(" · "),
-                          style: const TextStyle(
-                            color: _ink,
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w500,
+                        const SizedBox(height: 10),
+                        for (var i = 0; i < s.items.length; i++) ...[
+                          if (i > 0) const SizedBox(height: 8),
+                          Text(
+                            s.items[i].qty > 1
+                                ? "${s.items[i].name} ×${s.items[i].qty}"
+                                : s.items[i].name,
+                            style: const TextStyle(
+                              color: _ink,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
-                        ),
+                          if (s.items[i].uniquenessLabel.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Text(
+                                s.items[i].uniquenessLabel,
+                                style: const TextStyle(
+                                  color: _muted,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                  height: 1.3,
+                                ),
+                              ),
+                            ),
+                        ],
                         if ((s.denialReason ?? "").isNotEmpty) ...[
                           const SizedBox(height: 8),
                           Text(
@@ -2380,63 +3272,261 @@ class _BorrowScreenState extends State<BorrowScreen>
   }
 }
 
-class _CautionBanner extends StatelessWidget {
-  final BorrowCaution caution;
+class _RoomFilterChip extends StatelessWidget {
+  final String label;
+  final bool filtered;
+  final VoidCallback? onTap;
+  final VoidCallback? onClear;
 
-  const _CautionBanner({required this.caution});
+  const _RoomFilterChip({
+    required this.label,
+    required this.filtered,
+    this.onTap,
+    this.onClear,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final lines = <String>[
-      if (caution.overdue > 0)
-        "${caution.overdue} overdue item${caution.overdue == 1 ? '' : 's'}",
-      if (caution.borrowedItems.isNotEmpty)
-        "${caution.borrowedItems.length} still borrowed",
-    ];
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFFF7ED),
+    return Material(
+      color: filtered ? const Color(0xFFF3F6FF) : Colors.white,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: onTap,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFFED7AA)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Icon(
-            Icons.warning_amber_rounded,
-            color: Color(0xFFEA580C),
-            size: 20,
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  "You can still submit",
-                  style: TextStyle(
-                    color: Color(0xFF9A3412),
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  "Open loans: ${lines.join(' · ')}",
-                  style: const TextStyle(
-                    color: Color(0xFF9A3412),
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    height: 1.35,
-                  ),
-                ),
-              ],
+        child: Container(
+          height: 44,
+          padding: const EdgeInsets.only(left: 12, right: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: filtered
+                  ? const Color(0xFF0025CC).withValues(alpha: 0.28)
+                  : const Color(0xFFE5E7EB),
             ),
           ),
-        ],
+          child: Row(
+            children: [
+              Icon(
+                Icons.meeting_room_outlined,
+                size: 18,
+                color: filtered
+                    ? const Color(0xFF0025CC)
+                    : const Color(0xFF64748B),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: filtered
+                        ? const Color(0xFF0025CC)
+                        : const Color(0xFF0F172A),
+                  ),
+                ),
+              ),
+              if (onClear != null)
+                IconButton(
+                  onPressed: onClear,
+                  tooltip: "Clear room",
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                  color: const Color(0xFF64748B),
+                )
+              else
+                const Padding(
+                  padding: EdgeInsets.only(right: 8),
+                  child: Icon(
+                    Icons.expand_more_rounded,
+                    size: 20,
+                    color: Color(0xFF94A3B8),
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
+    );
+  }
+}
+
+class _RoomPickerSheet extends StatefulWidget {
+  final List<String> rooms;
+  final String current;
+  final Map<String, int> roomCounts;
+  final int totalAvailable;
+
+  const _RoomPickerSheet({
+    required this.rooms,
+    required this.current,
+    required this.roomCounts,
+    required this.totalAvailable,
+  });
+
+  @override
+  State<_RoomPickerSheet> createState() => _RoomPickerSheetState();
+}
+
+class _RoomPickerSheetState extends State<_RoomPickerSheet> {
+  final _query = TextEditingController();
+
+  @override
+  void dispose() {
+    _query.dispose();
+    super.dispose();
+  }
+
+  String _countLabel(int count) {
+    if (count <= 0) return "0 available to borrow";
+    return count == 1
+        ? "1 available to borrow"
+        : "$count available to borrow";
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _query.text.trim().toLowerCase();
+    final filtered = widget.rooms
+        .where((r) => q.isEmpty || r.toLowerCase().contains(q))
+        .toList();
+    final bottom = MediaQuery.of(context).viewInsets.bottom;
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottom),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: MediaQuery.of(context).size.height * 0.55,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SizedBox(height: 10),
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE2E8F0),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(20, 16, 20, 4),
+                child: Text(
+                  "Filter by room",
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF0F172A),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                child: TextField(
+                  controller: _query,
+                  autofocus: false,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    hintText: "Search rooms",
+                    prefixIcon: const Icon(
+                      Icons.search_rounded,
+                      color: Color(0xFF94A3B8),
+                    ),
+                    filled: true,
+                    fillColor: const Color(0xFFF8FAFC),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: Color(0xFF0025CC)),
+                    ),
+                  ),
+                ),
+              ),
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
+                  children: [
+                    _roomTile(
+                      label: "All rooms",
+                      countLabel: _countLabel(widget.totalAvailable),
+                      selected: widget.current.isEmpty,
+                      onTap: () => Navigator.pop(context, ""),
+                    ),
+                    for (final room in filtered)
+                      _roomTile(
+                        label: room,
+                        countLabel: _countLabel(widget.roomCounts[room] ?? 0),
+                        selected: widget.current == room,
+                        onTap: () => Navigator.pop(context, room),
+                      ),
+                    if (filtered.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.fromLTRB(16, 24, 16, 8),
+                        child: Text(
+                          "No rooms match your search.",
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Color(0xFF94A3B8),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _roomTile({
+    required String label,
+    required String countLabel,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return ListTile(
+      dense: true,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      onTap: onTap,
+      title: Text(
+        label,
+        style: TextStyle(
+          fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+          color: selected ? const Color(0xFF0025CC) : const Color(0xFF0F172A),
+          fontSize: 14,
+        ),
+      ),
+      subtitle: Text(
+        countLabel,
+        style: const TextStyle(
+          color: Color(0xFF64748B),
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+      trailing: selected
+          ? const Icon(Icons.check_rounded, color: Color(0xFF0025CC), size: 20)
+          : null,
     );
   }
 }
@@ -2447,6 +3537,7 @@ class _DateTimeChip extends StatelessWidget {
   final String time;
   final VoidCallback onDay;
   final VoidCallback onTime;
+  final bool isRequired;
 
   const _DateTimeChip({
     required this.title,
@@ -2454,6 +3545,7 @@ class _DateTimeChip extends StatelessWidget {
     required this.time,
     required this.onDay,
     required this.onTime,
+    this.isRequired = false,
   });
 
   @override
@@ -2468,12 +3560,24 @@ class _DateTimeChip extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            title,
-            style: const TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-              color: Color(0xFF64748B),
+          Text.rich(
+            TextSpan(
+              text: title,
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF64748B),
+              ),
+              children: [
+                if (isRequired)
+                  const TextSpan(
+                    text: " *",
+                    style: TextStyle(
+                      color: Color(0xFFEF4444),
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+              ],
             ),
           ),
           const SizedBox(height: 8),
@@ -2548,93 +3652,85 @@ class _DateTimeChip extends StatelessWidget {
 
 class _CatalogTile extends StatelessWidget {
   final BorrowCatalogItem item;
-  final int inCart;
-  final VoidCallback? onAdd;
+  final VoidCallback onAdd;
 
   const _CatalogTile({
     required this.item,
-    required this.inCart,
-    this.onAdd,
+    required this.onAdd,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
-      child: Row(
-        children: [
-          Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(
-              color: const Color(0xFFF3F6FF),
-              borderRadius: BorderRadius.circular(10),
+    final meta = _BorrowScreenState.catalogMeta(item);
+    return InkWell(
+      onTap: onAdd,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        child: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: const Color(0xFFF1F5F9),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(
+                Icons.inventory_2_outlined,
+                size: 17,
+                color: Color(0xFF475569),
+              ),
             ),
-            child: const Icon(
-              Icons.devices_other_rounded,
-              size: 18,
-              color: Color(0xFF0025CC),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF0F172A),
+                      fontSize: 14,
+                    ),
+                  ),
+                  if (meta.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      meta,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF64748B),
+                        fontSize: 12,
+                        height: 1.25,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.name,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFF0F172A),
-                    fontSize: 14,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  [
-                    if (item.room.isNotEmpty) item.room,
-                    if (item.assetTag.isNotEmpty) item.assetTag,
-                    if (item.serial.isNotEmpty) "S/N ${item.serial}",
-                    "${item.available} available",
-                    if (item.pending > 0) "${item.pending} pending",
-                  ].join(" · "),
-                  style: const TextStyle(
-                    color: Color(0xFF64748B),
-                    fontSize: 12,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (inCart > 0)
-            Padding(
-              padding: const EdgeInsets.only(right: 4),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEEF2FF),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  "×$inCart",
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 12,
-                    color: Color(0xFF0025CC),
-                  ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0025CC).withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: const Text(
+                "+ Add",
+                style: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 11.5,
+                  color: Color(0xFF0025CC),
                 ),
               ),
             ),
-          IconButton(
-            onPressed: onAdd,
-            icon: Icon(
-              Icons.add_circle_rounded,
-              color: onAdd == null
-                  ? const Color(0xFFCBD5E1)
-                  : const Color(0xFF0025CC),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -2645,64 +3741,158 @@ class _CartRow extends StatelessWidget {
   final int qty;
   final VoidCallback onMinus;
   final VoidCallback onPlus;
+  final VoidCallback onRemove;
+  final ValueChanged<int> onQtyChanged;
 
   const _CartRow({
     required this.item,
     required this.qty,
     required this.onMinus,
     required this.onPlus,
+    required this.onRemove,
+    required this.onQtyChanged,
   });
 
   @override
   Widget build(BuildContext context) {
+    final meta = _BorrowScreenState.catalogMeta(item);
+    final singleUnit = item.available <= 1;
+
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Expanded(
             child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   item.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     fontWeight: FontWeight.w700,
                     color: Color(0xFF0F172A),
                     fontSize: 13.5,
                   ),
                 ),
-                if (item.room.isNotEmpty)
+                if (meta.isNotEmpty) ...[
+                  const SizedBox(height: 2),
                   Text(
-                    item.room,
+                    meta,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: Color(0xFF64748B),
                       fontSize: 11.5,
+                      height: 1.25,
                     ),
                   ),
+                ],
               ],
             ),
           ),
-          IconButton(
-            onPressed: onMinus,
-            icon: const Icon(Icons.remove_circle_outline_rounded),
-            color: const Color(0xFF64748B),
-            visualDensity: VisualDensity.compact,
-          ),
-          ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 28),
-            child: Text(
-              "$qty",
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontWeight: FontWeight.w800,
-                color: Color(0xFF0F172A),
+          const SizedBox(width: 8),
+          if (singleUnit)
+            Container(
+              height: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: const Color(0xFFF1F5F9),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Text(
+                "Qty 1",
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12,
+                  color: Color(0xFF475569),
+                ),
+              ),
+            )
+          else ...[
+            Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    onPressed: qty <= 1 ? null : onMinus,
+                    icon: const Icon(Icons.remove_rounded, size: 16),
+                    color: const Color(0xFF475569),
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 32,
+                      minHeight: 36,
+                    ),
+                  ),
+                  SizedBox(
+                    width: 36,
+                    child: TextFormField(
+                      key: ValueKey("qty-${item.id}-$qty"),
+                      initialValue: "$qty",
+                      keyboardType: TextInputType.number,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 13,
+                        color: Color(0xFF0F172A),
+                      ),
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        LengthLimitingTextInputFormatter(4),
+                      ],
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        border: InputBorder.none,
+                        contentPadding: EdgeInsets.symmetric(vertical: 8),
+                      ),
+                      onFieldSubmitted: (raw) {
+                        final parsed = int.tryParse(raw.trim());
+                        onQtyChanged(parsed ?? qty);
+                      },
+                      onChanged: (raw) {
+                        if (raw.isEmpty) return;
+                        final parsed = int.tryParse(raw);
+                        if (parsed != null) onQtyChanged(parsed);
+                      },
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: qty >= item.available ? null : onPlus,
+                    icon: const Icon(Icons.add_rounded, size: 16),
+                    color: const Color(0xFF0025CC),
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 32,
+                      minHeight: 36,
+                    ),
+                  ),
+                ],
               ),
             ),
-          ),
+            const SizedBox(width: 6),
+            Text(
+              "of ${item.available}",
+              style: const TextStyle(
+                color: Color(0xFF64748B),
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
           IconButton(
-            onPressed: qty < item.available ? onPlus : null,
-            icon: const Icon(Icons.add_circle_outline_rounded),
-            color: const Color(0xFF0025CC),
+            onPressed: onRemove,
+            icon: const Icon(Icons.delete_outline_rounded, size: 20),
+            color: const Color(0xFFBE123C),
+            tooltip: "Remove",
             visualDensity: VisualDensity.compact,
           ),
         ],

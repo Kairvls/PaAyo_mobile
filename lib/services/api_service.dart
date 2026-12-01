@@ -31,7 +31,9 @@ class ApiService {
   }
 
   /// Short-lived token from [verifyReporterPin]; sent as `X-Reporter-Token`.
-  String? _reporterToken;
+  /// Static so Report ↔ Borrow handoff keeps the same session across screens
+  /// (each screen constructs its own [ApiService] instance).
+  static String? _reporterToken;
 
   bool get hasReporterToken => _reporterToken != null;
 
@@ -99,7 +101,7 @@ class ApiService {
   /// Ends the reporter verification on the server and locally.
   Future<void> logoutReporter() async {
     final token = _reporterToken;
-    _reporterToken = null;
+    clearReporterToken();
     if (token == null) return;
     try {
       await dio.post(

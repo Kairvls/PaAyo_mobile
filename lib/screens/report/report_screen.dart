@@ -15,8 +15,19 @@ import 'package:image_picker/image_picker.dart';
 import 'package:dio/dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../widgets/coach_tour.dart';
+import '../../widgets/teacher_flow_switcher.dart';
 class ReportScreen extends StatefulWidget {
-  const ReportScreen({super.key});
+  /// When true (and a reporter token exists), skip the PIN gate.
+  final bool startVerified;
+  final String? initialEmployeeId;
+  final String? initialReporterName;
+
+  const ReportScreen({
+    super.key,
+    this.startVerified = false,
+    this.initialEmployeeId,
+    this.initialReporterName,
+  });
 
   @override
   State<ReportScreen> createState() => _ReportScreenState();
@@ -134,6 +145,10 @@ class _ReportScreenState extends State<ReportScreen>
   bool reporterVerified = false;
   String reporterName = "";
   final ApiService api = ApiService();
+  /// In-place Report/Borrow selection on the PIN gate (no route swap on swipe).
+  TeacherPinFlow _gateFlow = TeacherPinFlow.report;
+  /// When true, dispose must not logout — session continues on Borrow.
+  bool _handoffReporterSession = false;
 
   final TextEditingController pinController = TextEditingController();
   final TextEditingController forgotIdController = TextEditingController();
@@ -154,6 +169,7 @@ class _ReportScreenState extends State<ReportScreen>
   bool _addingItem = false;
   bool showAssigned = true;
   bool showItems = false;
+  bool showDetails = false;
   /// Computer-set ids the user has collapsed in "Your held equipment".
   final Set<int> collapsedHeldSetIds = {};
 
@@ -209,6 +225,24 @@ class _ReportScreenState extends State<ReportScreen>
       if (mounted) setState(() {});
     });
     scrollController.addListener(_onUserActivity);
+    final seedId = (widget.initialEmployeeId ?? "").trim();
+    if (seedId.isNotEmpty) employeeIdController.text = seedId;
+    if ((widget.initialReporterName ?? "").trim().isNotEmpty) {
+      reporterName = widget.initialReporterName!.trim();
+    }
+    if (widget.startVerified && api.hasReporterToken) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() => reporterVerified = true);
+        _startIdleWatch();
+        final id = employeeIdController.text.trim();
+        if (id.isNotEmpty) _loadAssignedEquipment(id);
+        if (!_tourChecked) {
+          _tourChecked = true;
+          _initTour();
+        }
+      });
+    }
   }
 
   @override
@@ -262,43 +296,43 @@ class _ReportScreenState extends State<ReportScreen>
           targetKey: assignedKey,
           title: "Your held equipment",
           body:
-              "Units assigned to you, including computer-set components. Tap a component or item to fill location and equipment. Items already queued for replacement stay visible but can't be reported again.",
+              "Equipment assigned to you, including computer-set components. Tap one to fill room and equipment. Units already queued for replacement stay visible but can't be reported again.",
         ),
         CoachStep(
           targetKey: scanKey,
           title: "Scan the equipment's QR",
           body:
-              "The fastest way. Scan the QR sticker and the location and equipment fill in for you.",
+              "The fastest way. Scan the QR sticker and the room and equipment fill in for you.",
         ),
         CoachStep(
           targetKey: locationKey,
           title: "Or choose manually",
           body:
-              "Pick the room, then the equipment. You can switch rooms anytime — your list is kept.",
+              "Select a room (each shows N available equipment to report), then the equipment. Room only fills from held equipment or QR — not on its own. Switch rooms anytime; your report list stays.",
         ),
         CoachStep(
           targetKey: issueKey,
           title: "Pick the problem",
           body:
-              "Choose the issue that matches. These appear after you select equipment.",
+              "Suggested issues appear after you select equipment. Choose the one that matches.",
         ),
         CoachStep(
           targetKey: descriptionKey,
-          title: "Describe it",
+          title: "Additional details",
           body:
-              "Opens once equipment is selected. Write what's wrong with that one item — details alone are fine if no issue fits.",
+              "Optional notes for the selected equipment. Expand only if you need them — details alone are fine when no suggested issue fits.",
         ),
         CoachStep(
           targetKey: addKey,
-          title: "Add it to your report",
+          title: "Add to report",
           body:
-              "Saves the equipment with its issue and details. Repeat for every item, even from other rooms.",
+              "Saves this equipment with its issue and details. Repeat for every unit, even from other rooms.",
         ),
         CoachStep(
           targetKey: itemsKey,
-          title: "Your list",
+          title: "In your report",
           body:
-              "Shows how many items you've added. Tap to open it — each item can have one photo. Long-press one for full details.",
+              "Shows near your held equipment once you add something. Open it anytime — each equipment can have one photo.",
         ),
         CoachStep(
           targetKey: submitKey,
@@ -308,19 +342,44 @@ class _ReportScreenState extends State<ReportScreen>
         ),
       ];
 
+  String _reportableCountLabel(int count) {
+    if (count <= 0) return "0 available equipment to report";
+    return "$count available equipment to report";
+  }
+
+  /// Room title only (count shows as subtitle in the picker).
   String formatRoomLocationLabel(dynamic room) {
     final map = room is Map ? Map<String, dynamic>.from(room) : <String, dynamic>{};
-    final location = (map["location"]?.toString() ?? "").trim();
+    var location = (map["location"]?.toString() ?? "").trim();
+    // Strip any count the API already appended (emoji / Eq. N).
+    location = location
+        .replaceFirst(RegExp(r'\s*[•·]\s*📦\s*\d+\s*$'), "")
+        .replaceFirst(RegExp(r'\s*📦\s*\d+\s*$'), "")
+        .replaceFirst(RegExp(r'\s*-\s*Eq\.\s*\d+\s*$'), "")
+        .replaceFirst(
+          RegExp(
+            r'\s*[•·]\s*\d+\s+available (?:equipment|items?) to report\s*$',
+            caseSensitive: false,
+          ),
+          "",
+        )
+        .replaceFirst(
+          RegExp(
+            r'\s*[•·]\s*\d+\s+available to report\s*$',
+            caseSensitive: false,
+          ),
+          "",
+        )
+        .trim();
+    if (location.isNotEmpty) return location;
+    final name = (map["room_name"]?.toString() ?? "").trim();
+    return name.isNotEmpty ? name : "Room";
+  }
+
+  String formatRoomCountSubtitle(dynamic room) {
+    final map = room is Map ? Map<String, dynamic>.from(room) : <String, dynamic>{};
     final count = int.tryParse(map["equipment_count"]?.toString() ?? "") ?? 0;
-    if (location.isEmpty) return "📦 $count";
-    // Avoid duplicating if API already appended a count.
-    if (RegExp(r'(📦\s*\d+|Eq\.\s*\d+|\s-\s\d+\s*$)').hasMatch(location)) {
-      return location.replaceFirstMapped(
-        RegExp(r'\s*-\s*Eq\.\s*(\d+)\s*$'),
-        (m) => " • 📦 ${m[1]}",
-      );
-    }
-    return "$location • 📦 $count";
+    return _reportableCountLabel(count);
   }
 
   String formatEquipmentLabel(dynamic item) {
@@ -330,36 +389,18 @@ class _ReportScreenState extends State<ReportScreen>
     final name = role.isEmpty
         ? baseName
         : "$baseName · ${role.replaceAll("_", " ")}";
-    final parts = <String>[];
 
     final assetTag = (map["equipment_asset_tag"]?.toString() ?? "").trim();
     final serial = (map["equipment_serial_number"]?.toString() ?? "").trim();
-    final brandModel = [
-      map["equipment_brand_name"]?.toString() ?? "",
-      map["equipment_model"]?.toString() ?? "",
-    ].map((p) => p.trim()).where((p) => p.isNotEmpty).join(" ");
-    final zone = (map["equipment_placement_zone"]?.toString() ?? "").trim();
-
-    if (assetTag.isNotEmpty) {
-      parts.add("Tag: $assetTag");
-    } else if (serial.isNotEmpty) {
-      parts.add("SN: $serial");
-    }
-
-    if (brandModel.isNotEmpty) parts.add(brandModel);
-    if (zone.isNotEmpty) parts.add(zone);
-
     final code = _equipmentCode(map["equipment_id"]);
-    if (parts.isEmpty && code != null) {
-      parts.add(code);
-    }
 
-    final openReportTicket = _openReportTicketOf(map);
-    if (openReportTicket != null) {
-      parts.add("Open report: $openReportTicket");
-    }
+    final unique = assetTag.isNotEmpty
+        ? "Tag: $assetTag"
+        : serial.isNotEmpty
+            ? "SN: $serial"
+            : (code ?? "");
 
-    return parts.isEmpty ? name : "$name · ${parts.join(" · ")}";
+    return unique.isEmpty ? name : "$name · $unique";
   }
 
   String? _equipmentCode(dynamic rawId) {
@@ -413,7 +454,6 @@ class _ReportScreenState extends State<ReportScreen>
     add("Serial number", map["equipment_serial_number"]);
     add("Brand", map["equipment_brand_name"]);
     add("Model", map["equipment_model"]);
-    add("Placement zone", map["equipment_placement_zone"]);
     add("Equipment ID", _equipmentCode(map["equipment_id"]));
     add("Open report", map["open_report_ticket_code"]);
     add("Report status", map["open_report_status"]);
@@ -696,11 +736,11 @@ class _ReportScreenState extends State<ReportScreen>
                   ],
                 ),
                 child: const Text(
-                  "CAMPUS REPORT",
+                  "REPORT EQUIPMENT",
                   style: TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.w800,
-                    letterSpacing: 0.8,
+                    letterSpacing: 0.2,
                     color: _ink,
                   ),
                 ),
@@ -732,7 +772,7 @@ class _ReportScreenState extends State<ReportScreen>
                 const SizedBox(width: 12),
                 const Expanded(
                   child: Text(
-                    "Maintenance Report",
+                    "Report Problem",
                     style: TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.w800,
@@ -800,11 +840,21 @@ class _ReportScreenState extends State<ReportScreen>
               const SizedBox(height: 8),
               KeyedSubtree(key: assignedKey, child: _assignedEquipmentBox()),
             ],
+            // Cart stays near the top so staged items are easy to see.
+            KeyedSubtree(
+              key: itemsKey,
+              child: selectedItems.isEmpty
+                  ? const SizedBox.shrink()
+                  : Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: _reportItemsBox(),
+                    ),
+            ),
 
             const SizedBox(height: 20),
 
-            // ── Location & equipment ──
-            _buildSectionTitle("Location & equipment"),
+            // ── Room & equipment ──
+            _buildSectionTitle("Room & equipment"),
             const SizedBox(height: 8),
             KeyedSubtree(key: scanKey, child: _scanQrButton()),
             const SizedBox(height: 10),
@@ -843,15 +893,16 @@ class _ReportScreenState extends State<ReportScreen>
                     _selectRow(
                       icon: Icons.location_on_outlined,
                       value: selectedLocation,
-                      placeholder: "Select Location",
+                      placeholder: "Select room",
                       errorText: locationError,
                       onTap: () {
                         showSelectionPicker(
-                          title: "Select location",
+                          title: "Select room",
                           searchHint: "Search rooms",
                           items: rooms,
                           selectedItem: selectedRoomId,
                           label: formatRoomLocationLabel,
+                          subtitle: formatRoomCountSubtitle,
                           idOf: (room) =>
                               int.tryParse(room["room_id"]?.toString() ?? ""),
                           onSelected: (room) {
@@ -868,6 +919,7 @@ class _ReportScreenState extends State<ReportScreen>
                               selectedSuggestedIssueName = null;
                               suggestedIssues.clear();
                               descriptionController.clear();
+                              showDetails = false;
                               itemsError = null;
                             });
                             if (selectedRoomId != null) {
@@ -888,7 +940,7 @@ class _ReportScreenState extends State<ReportScreen>
                         onTap: () {
                           if (selectedRoomId == null) {
                             setState(() {
-                              locationError = "Please select a location first.";
+                              locationError = "Please select a room first.";
                             });
                             scrollToField(locationKey);
                             return;
@@ -937,15 +989,6 @@ class _ReportScreenState extends State<ReportScreen>
                 ),
               ),
             ],
-            KeyedSubtree(
-              key: itemsKey,
-              child: selectedItems.isEmpty
-                  ? const SizedBox.shrink()
-                  : Padding(
-                      padding: const EdgeInsets.only(top: 10),
-                      child: _reportItemsBox(),
-                    ),
-            ),
 
             const SizedBox(height: 18),
 
@@ -959,10 +1002,10 @@ class _ReportScreenState extends State<ReportScreen>
               child: Container(
                 width: double.infinity,
                 constraints: BoxConstraints(
-                  minHeight: suggestedIssues.isEmpty ? 112 : 0,
+                  minHeight: suggestedIssues.isEmpty ? 64 : 0,
                 ),
                 padding: suggestedIssues.isEmpty
-                    ? const EdgeInsets.all(14)
+                    ? const EdgeInsets.symmetric(horizontal: 14, vertical: 12)
                     : const EdgeInsets.fromLTRB(10, 10, 0, 10),
                 decoration: BoxDecoration(
                   color: Colors.white,
@@ -973,12 +1016,6 @@ class _ReportScreenState extends State<ReportScreen>
                     ? Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Icon(
-                            Icons.info_outline_rounded,
-                            color: _placeholder,
-                            size: 20,
-                          ),
-                          const SizedBox(height: 8),
                           const Text(
                             "Select equipment first to see suggested issues.",
                             textAlign: TextAlign.center,
@@ -1087,63 +1124,12 @@ class _ReportScreenState extends State<ReportScreen>
               ),
             ),
 
-            const SizedBox(height: 20),
+            const SizedBox(height: 16),
 
-            // ── Additional details ──
-            _buildSectionTitle("Additional details"),
-            /* const SizedBox(height: 4),
-            const Text(
-              "For the selected equipment · optional if an issue is picked",
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: _placeholder,
-              ),
-            ), */
-            const SizedBox(height: 8),
+            // ── Additional details (collapsible) ──
             KeyedSubtree(
               key: descriptionKey,
-              child: TextField(
-                controller: descriptionController,
-                enabled: _canWriteDetails,
-                maxLines: 5,
-                maxLength: InputLimits.problemDetails,
-                inputFormatters: [
-                  LengthLimitingTextInputFormatter(InputLimits.problemDetails),
-                ],
-                buildCounter: (context,
-                        {required currentLength,
-                        required isFocused,
-                        maxLength}) =>
-                    null,
-                style: const TextStyle(
-                  fontSize: 15,
-                  height: 1.5,
-                  fontWeight: FontWeight.w500,
-                  color: _ink,
-                ),
-                decoration: _fieldDecoration(
-                  hintText: _canWriteDetails
-                      ? "Describe this equipment's problem..."
-                      : "Select equipment first, then describe its problem",
-                  errorText: descriptionError,
-                  contentPadding: const EdgeInsets.fromLTRB(14, 14, 40, 14),
-                ).copyWith(
-                  fillColor: _canWriteDetails ? Colors.white : _soft,
-                  disabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(_radius),
-                    borderSide: const BorderSide(color: _borderSoft),
-                  ),
-                ),
-                onChanged: (_) {
-                  setState(() {
-                    if (descriptionController.text.trim().isNotEmpty) {
-                      descriptionError = null;
-                      issueError = null;
-                    }
-                  });
-                },
-              ),
+              child: _additionalDetailsBox(),
             ),
 
             // ── Add to report: last step for each item ──
@@ -1210,7 +1196,10 @@ class _ReportScreenState extends State<ReportScreen>
     WidgetsBinding.instance.removeObserver(this);
     _stopIdleWatch();
     scrollController.removeListener(_onUserActivity);
-    unawaited(api.logoutReporter());
+    // Keep token when handing off to Borrow after PIN verify.
+    if (!_handoffReporterSession) {
+      unawaited(api.logoutReporter());
+    }
     employeeIdController.dispose();
     pinController.dispose();
     forgotIdController.dispose();
@@ -1407,6 +1396,7 @@ class _ReportScreenState extends State<ReportScreen>
     if (!mounted) return;
     _returnToGate(
       clearId: true,
+      clearDraft: true,
       message: _idleClosedMessage,
       tone: _GateTone.warn,
     );
@@ -1421,7 +1411,7 @@ class _ReportScreenState extends State<ReportScreen>
     });
 
     if (selectedRoomId == null) {
-      setState(() => locationError = "Please select a location.");
+      setState(() => locationError = "Please select a room.");
       scrollToField(locationKey);
       return;
     }
@@ -1531,7 +1521,143 @@ class _ReportScreenState extends State<ReportScreen>
       selectedSuggestedIssueName = null;
       suggestedIssues.clear();
       descriptionController.clear();
+      showDetails = false;
     });
+  }
+
+  Widget _additionalDetailsBox() {
+    final canWrite = _canWriteDetails;
+    final draft = descriptionController.text.trim();
+    final subtitle = !canWrite
+        ? "Select equipment first"
+        : draft.isEmpty
+            ? "Optional · tap to add notes"
+            : draft;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(_radiusSm),
+        border: Border.all(
+          color: descriptionError != null
+              ? const Color(0xFFFECACA)
+              : _border,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(_radiusSm),
+            onTap: !canWrite
+                ? null
+                : () => setState(() => showDetails = !showDetails),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.notes_rounded,
+                    size: 18,
+                    color: canWrite ? _blue : _placeholder,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          "Additional details",
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: _ink,
+                          ),
+                        ),
+                        if (!showDetails) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                              color: descriptionError != null
+                                  ? const Color(0xFFEF4444)
+                                  : _placeholder,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    showDetails
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    color: canWrite ? _muted : _placeholder,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (showDetails && canWrite) ...[
+            const Divider(height: 1, color: _border),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+              child: TextField(
+                controller: descriptionController,
+                enabled: canWrite,
+                autofocus: true,
+                maxLines: 4,
+                maxLength: InputLimits.problemDetails,
+                inputFormatters: [
+                  LengthLimitingTextInputFormatter(InputLimits.problemDetails),
+                ],
+                buildCounter: (
+                  context, {
+                  required currentLength,
+                  required isFocused,
+                  maxLength,
+                }) =>
+                    null,
+                style: const TextStyle(
+                  fontSize: 15,
+                  height: 1.5,
+                  fontWeight: FontWeight.w500,
+                  color: _ink,
+                ),
+                decoration: _fieldDecoration(
+                  hintText: "Describe this equipment's problem...",
+                  errorText: descriptionError,
+                  contentPadding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                ),
+                onChanged: (_) {
+                  setState(() {
+                    if (descriptionController.text.trim().isNotEmpty) {
+                      descriptionError = null;
+                      issueError = null;
+                    }
+                  });
+                },
+              ),
+            ),
+          ] else if (descriptionError != null && !showDetails)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              child: Text(
+                descriptionError!,
+                style: const TextStyle(
+                  color: Color(0xFFEF4444),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 
   String? _equipmentNameOf(Map<String, dynamic>? details) {
@@ -1569,8 +1695,9 @@ class _ReportScreenState extends State<ReportScreen>
     setState(() {
       issueError = message;
       descriptionError = message;
+      showDetails = true;
     });
-    scrollToField(issueKey);
+    scrollToField(descriptionKey);
   }
 
   void _setGateMessage(String? message, [_GateTone tone = _GateTone.error]) {
@@ -1615,6 +1742,20 @@ class _ReportScreenState extends State<ReportScreen>
       setState(() {
         isVerifyingPin = false;
         showPin = false;
+      });
+
+      // Swipe may have selected Borrow — hand off without laggy mid-swipe swaps.
+      if (_gateFlow == TeacherPinFlow.borrow) {
+        if (!mounted) return;
+        _handoffReporterSession = true;
+        await Navigator.of(context).pushReplacementNamed(
+          "/borrow",
+          arguments: {"startForm": true},
+        );
+        return;
+      }
+
+      setState(() {
         reporterVerified = true;
         reporterName = reporter["reporter_full_name"]?.toString().trim() ?? "";
         assignedEquipment = [];
@@ -1691,66 +1832,80 @@ class _ReportScreenState extends State<ReportScreen>
     });
   }
 
-  /// Ask before leaving the report form for PIN verify (phase 1).
+  /// True when the reporter has started filling the form or staged equipment.
+  bool get _hasReportAction {
+    if (selectedItems.isNotEmpty) return true;
+    if (selectedRoomId != null) return true;
+    if (selectedEquipmentId != null) return true;
+    if (selectedSuggestedIssueId != null) return true;
+    if (descriptionController.text.trim().isNotEmpty) return true;
+    return false;
+  }
+
+  /// Ask before leaving when the form already has action; otherwise leave right away.
+  /// Same discard design/logic as borrow — report copy only differs.
   Future<void> _confirmCloseToPhase1() async {
     if (!reporterVerified || !mounted) return;
     FocusManager.instance.primaryFocus?.unfocus();
 
-    final leave = await showDialog<bool>(
+    if (!_hasReportAction) {
+      _closeToPhase1();
+      return;
+    }
+
+    final discard = await showDialog<bool>(
       context: context,
-      barrierDismissible: true,
-      barrierColor: const Color(0x660F172A),
+      barrierDismissible: false,
       builder: (dialogContext) {
         return Dialog(
           backgroundColor: Colors.white,
           elevation: 0,
           insetPadding: const EdgeInsets.symmetric(horizontal: 36),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(_radius),
+            borderRadius: BorderRadius.circular(16),
           ),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(22, 26, 22, 18),
+            padding: const EdgeInsets.fromLTRB(20, 22, 20, 16),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Container(
-                  width: 52,
-                  height: 52,
-                  decoration: const BoxDecoration(
-                    color: Color(0xFFFFF7ED),
-                    shape: BoxShape.circle,
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFF7ED),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFFED7AA)),
                   ),
                   child: const Icon(
-                    Icons.logout_rounded,
+                    Icons.warning_amber_rounded,
                     color: Color(0xFFEA580C),
-                    size: 26,
+                    size: 22,
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 14),
                 const Text(
-                  "Leave this report?",
+                  "Discard changes?",
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    fontSize: 18,
+                    fontSize: 16,
                     fontWeight: FontWeight.w800,
                     color: _ink,
                   ),
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  selectedItems.isEmpty
-                      ? "You'll need to verify your employee ID again. Any equipment you've added won't be submitted & saved."
-                      : "You'll need to verify again. Your draft list of ${selectedItems.length} "
-                          "${selectedItems.length == 1 ? "item" : "items"} will be kept, but the employee ID will be cleared.",
+                const SizedBox(height: 6),
+                const Text(
+                  "You'll need to verify again. Your report list and "
+                  "details will be erased.",
                   textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 13.5,
+                  style: TextStyle(
+                    fontSize: 13,
                     fontWeight: FontWeight.w500,
                     color: _muted,
                     height: 1.35,
                   ),
                 ),
-                const SizedBox(height: 22),
+                const SizedBox(height: 18),
                 Row(
                   children: [
                     Expanded(
@@ -1758,16 +1913,16 @@ class _ReportScreenState extends State<ReportScreen>
                         onPressed: () =>
                             Navigator.of(dialogContext).pop(false),
                         style: OutlinedButton.styleFrom(
-                          foregroundColor: _muted,
-                          side: const BorderSide(color: _border),
+                          foregroundColor: _ink,
+                          side: const BorderSide(color: Color(0xFFE2E8F0)),
                           shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(_radiusSm),
+                            borderRadius: BorderRadius.circular(12),
                           ),
-                          minimumSize: const Size.fromHeight(46),
+                          minimumSize: const Size.fromHeight(42),
                         ),
                         child: const Text(
                           "Cancel",
-                          style: TextStyle(fontWeight: FontWeight.w600),
+                          style: TextStyle(fontWeight: FontWeight.w700),
                         ),
                       ),
                     ),
@@ -1777,16 +1932,16 @@ class _ReportScreenState extends State<ReportScreen>
                         onPressed: () =>
                             Navigator.of(dialogContext).pop(true),
                         style: FilledButton.styleFrom(
-                          backgroundColor: _blue,
+                          backgroundColor: const Color(0xFFE11D48),
                           foregroundColor: Colors.white,
                           elevation: 0,
                           shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(_radiusSm),
+                            borderRadius: BorderRadius.circular(12),
                           ),
-                          minimumSize: const Size.fromHeight(46),
+                          minimumSize: const Size.fromHeight(42),
                         ),
                         child: const Text(
-                          "Leave",
+                          "Discard",
                           style: TextStyle(fontWeight: FontWeight.w700),
                         ),
                       ),
@@ -1800,22 +1955,50 @@ class _ReportScreenState extends State<ReportScreen>
       },
     );
 
-    if (!mounted || leave != true) return;
+    if (!mounted) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) FocusManager.instance.primaryFocus?.unfocus();
+    });
+    if (discard != true) return;
     _closeToPhase1();
   }
 
   /// Leave the report form and return to PIN verify (phase 1), not home.
-  /// Clears the employee ID so it is not kept for the next person.
+  /// Clears employee ID and all in-progress report work.
   void _closeToPhase1() {
     FocusManager.instance.primaryFocus?.unfocus();
     _stopIdleWatch();
     unawaited(api.logoutReporter());
-    _returnToGate(clearId: true);
+    _returnToGate(clearId: true, clearDraft: true);
   }
 
-  /// Back to step 1. The draft list is kept so a re-verified reporter can still send it.
+  void _clearReportDraftFields() {
+    descriptionController.clear();
+    selectedRoomId = null;
+    selectedLocation = null;
+    selectedEquipmentLabel = null;
+    selectedEquipmentId = null;
+    selectedEquipmentDetails = null;
+    selectedSuggestedIssueId = null;
+    selectedSuggestedIssueName = null;
+    suggestedIssues.clear();
+    equipment.clear();
+    selectedItems.clear();
+    showItems = false;
+    showDetails = false;
+    showAssigned = true;
+    locationError = null;
+    equipmentError = null;
+    issueError = null;
+    descriptionError = null;
+    itemsError = null;
+  }
+
+  /// Back to step 1. Pass [clearDraft] when leaving so a later login starts fresh.
   void _returnToGate({
     bool clearId = false,
+    bool clearDraft = false,
     String? message,
     _GateTone tone = _GateTone.error,
   }) {
@@ -1832,6 +2015,7 @@ class _ReportScreenState extends State<ReportScreen>
       showPin = false;
       gateMessage = message;
       gateMessageTone = tone;
+      if (clearDraft) _clearReportDraftFields();
     });
   }
 
@@ -1847,62 +2031,7 @@ class _ReportScreenState extends State<ReportScreen>
       collapsedHeldSetIds.clear();
       showAssigned = result.equipment.isNotEmpty;
     });
-    await _applyDefaultReporterRoom(
-      result.defaultRoomId,
-      result.defaultRoomName,
-    );
-  }
-
-  /// Prefills location from the reporter's most common held-equipment room.
-  Future<void> _applyDefaultReporterRoom(
-    int? roomId,
-    String? roomName, {
-    bool force = true,
-  }) async {
-    if (roomId == null) return;
-    if (!force && selectedRoomId != null) return;
-
-    final existing = rooms.cast<dynamic>().firstWhere(
-          (r) => r is Map && r["room_id"]?.toString() == roomId.toString(),
-          orElse: () => null,
-        );
-
-    if (existing == null && roomName != null && roomName.isNotEmpty) {
-      setState(() {
-        rooms = [
-          ...rooms,
-          {
-            "room_id": roomId,
-            "room_name": roomName,
-            "location": roomName,
-            "equipment_count": 0,
-          },
-        ];
-      });
-    }
-
-    if (selectedRoomId == roomId) return;
-
-    final room = rooms.cast<dynamic>().firstWhere(
-          (r) => r is Map && r["room_id"]?.toString() == roomId.toString(),
-          orElse: () => null,
-        );
-
-    setState(() {
-      selectedRoomId = roomId;
-      selectedLocation = room != null
-          ? formatRoomLocationLabel(room)
-          : (roomName ?? "Location #$roomId");
-      selectedEquipmentLabel = null;
-      selectedEquipmentId = null;
-      selectedEquipmentDetails = null;
-      selectedSuggestedIssueId = null;
-      selectedSuggestedIssueName = null;
-      suggestedIssues.clear();
-      locationError = null;
-      equipmentError = null;
-    });
-    await loadEquipment(roomId);
+    // Do not auto-select room — only fill from QR / held pick / manual choice.
   }
 
   bool _heldCanReport(Map<String, dynamic> item) {
@@ -1923,15 +2052,15 @@ class _ReportScreenState extends State<ReportScreen>
 
   String _heldItemMeta(Map<String, dynamic> item) {
     final tag = (item["equipment_asset_tag"]?.toString() ?? "").trim();
-    final room = (item["room_name"]?.toString() ?? "").trim();
+    final ticket = _openReportTicketOf(item);
     final block = !_heldCanReport(item)
         ? (item["report_block_reason"]?.toString().trim().isNotEmpty == true
             ? item["report_block_reason"].toString().trim()
             : "Not reportable")
         : null;
     return [
-      if (tag.isNotEmpty) tag,
-      if (room.isNotEmpty) room,
+      if (tag.isNotEmpty) "Tag: $tag",
+      if (ticket != null) "Open report: $ticket",
       if (block != null) block,
     ].join(" · ");
   }
@@ -2157,18 +2286,18 @@ class _ReportScreenState extends State<ReportScreen>
                             color: _ink,
                           ),
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          showAssigned
-                              ? "Tap a component or item to report it. Location fills from where that unit is — change it below if needed."
-                              : "${visible.length} unit${visible.length == 1 ? "" : "s"} · tap to open",
-                          style: const TextStyle(
-                            fontSize: 11,
-                            height: 1.35,
-                            fontWeight: FontWeight.w500,
-                            color: _muted,
+                        if (!showAssigned) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            "${visible.length} unit${visible.length == 1 ? "" : "s"} · tap to open",
+                            style: const TextStyle(
+                              fontSize: 11,
+                              height: 1.35,
+                              fontWeight: FontWeight.w500,
+                              color: _muted,
+                            ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ),
@@ -2295,7 +2424,7 @@ class _ReportScreenState extends State<ReportScreen>
                         const SizedBox(height: 2),
                         Text(
                           set.roomName.isNotEmpty
-                              ? "Set location · ${set.roomName}"
+                              ? "Set room · ${set.roomName}"
                               : "Open to pick a component",
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -2733,7 +2862,9 @@ class _ReportScreenState extends State<ReportScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    item.displayLabel,
+                    item.details != null
+                        ? formatEquipmentLabel(item.details)
+                        : item.displayLabel,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -2924,7 +3055,7 @@ class _ReportScreenState extends State<ReportScreen>
                     const SizedBox(height: 2),
                     Text(
                       enabled
-                          ? "Fills in the location and equipment for you"
+                          ? "Fills in the room and equipment for you"
                           : "Enter your Employee ID first",
                       style: TextStyle(
                         fontSize: 12,
@@ -3059,7 +3190,7 @@ class _ReportScreenState extends State<ReportScreen>
     final id = _equipmentIdOf(item);
     final roomId = int.tryParse(item["room_id"]?.toString() ?? "");
     if (id == null || roomId == null) {
-      return "This equipment has no location yet.";
+      return "This equipment has no room yet.";
     }
 
     final roomChanged = roomId != selectedRoomId;
@@ -3384,7 +3515,7 @@ class _ReportScreenState extends State<ReportScreen>
     final locationCount = selectedItems.map((item) => item.roomId).toSet().length;
     if (selectedItems.length > 1) {
       final scope = locationCount > 1
-          ? "from $locationCount locations in one maintenance report"
+          ? "from $locationCount rooms in one maintenance report"
           : "in one maintenance report";
       if (openReportItems == selectedItems.length) {
         return "Submit ${selectedItems.length} equipment items $scope? "
@@ -3847,7 +3978,7 @@ class _ReportScreenState extends State<ReportScreen>
     });
 
     if (selectedItems.isEmpty && selectedRoomId == null) {
-      locationError = "Please select a location.";
+      locationError = "Please select a room.";
       firstErrorKey ??= locationKey;
       hasError = true;
     }
@@ -3973,36 +4104,58 @@ class _ReportScreenState extends State<ReportScreen>
 
   String _equipmentCategoryNameOf(dynamic item) {
     if (item is! Map) return "";
-    return (item["equipment_category_name"] ?? item["category"] ?? "")
+    final named = (item["equipment_category_name"] ?? item["category"] ?? "")
         .toString()
         .trim();
+    if (named.isNotEmpty) return named;
+    // Fallback from asset-tag prefix when category fields are missing.
+    final tag = (item["equipment_asset_tag"] ?? "").toString().trim().toUpperCase();
+    if (tag.startsWith("CEQ") || tag.startsWith("CE-")) {
+      return "Computer Equipment";
+    }
+    if (tag.startsWith("AVE") || tag.startsWith("AV-")) {
+      return "Audio-Visual Equipment";
+    }
+    if (tag.startsWith("FAF") || tag.startsWith("FF-")) {
+      return "Furniture & Fixture";
+    }
+    return "";
   }
 
   String _equipmentCategoryIdOf(dynamic item) {
     if (item is! Map) return "";
-    return (item["equipment_category_id"] ?? "").toString().trim();
+    final id = (item["equipment_category_id"] ?? "").toString().trim();
+    if (id.isNotEmpty) return id;
+    // Stable key when we only have a derived name.
+    final name = _equipmentCategoryNameOf(item);
+    return name;
   }
 
-  /// Matches web short labels: AVE / CE / Furniture / full name.
+  /// User-facing category labels (full words — chips scroll horizontally).
   String _equipmentCategoryShortLabel(String name) {
     final n = name.trim().toLowerCase();
     if (n.isEmpty) return "Other";
-    if (n.contains("audio") || n == "ave") return "AVE";
-    if (n.contains("computer") || n == "ce") return "CE";
-    if (n.contains("furniture")) return "Furniture";
+    if (n.contains("audio") || n == "ave") return "Audio-Visual Equipment";
+    if (n.contains("computer") || n == "ce") return "Computer Equipment";
+    if (n.contains("furniture") || n.contains("fixture")) {
+      return "Furniture & Fixture";
+    }
     return name.trim();
   }
 
   /// Full category name for a chip's long-press tooltip.
   String _equipmentCategoryFullName(String name) {
     final trimmed = name.trim();
-    switch (trimmed.toLowerCase()) {
-      case "":
-        return "Other / unclassified";
-      case "ave":
-        return "Audio-Visual Equipment";
-      case "ce":
-        return "Computer Equipment";
+    final lower = trimmed.toLowerCase();
+    if (lower.isEmpty) return "Other / unclassified";
+    if (lower == "ave" || lower.contains("audio")) {
+      return "Audio-Visual Equipment";
+    }
+    if (lower == "ce" || lower.contains("computer")) {
+      return "Computer Equipment";
+    }
+    if (lower.contains("furniture") || lower.contains("fixture")) {
+      return "Furniture & Fixture";
     }
     return trimmed;
   }
@@ -4038,444 +4191,55 @@ class _ReportScreenState extends State<ReportScreen>
     required Function(dynamic) onSelected,
     required dynamic selectedItem,
     String searchHint = "Search",
+    String Function(dynamic)? subtitle,
     int? Function(dynamic)? idOf,
     bool enableLongPressDetails = false,
     bool enableCategoryFilter = false,
   }) async {
-    String search = "";
-    String categoryFilter = "";
-    final searchController = TextEditingController();
-    final searchFocus = FocusNode();
     final categories =
-        enableCategoryFilter ? _collectEquipmentCategories(items) : const [];
-    final showCategoryChips = categories.length >= 2;
+        enableCategoryFilter ? _collectEquipmentCategories(items) : const <({
+              String key,
+              String label,
+              String fullName
+            })>[];
 
-    void dismissKeyboard() {
-      searchFocus.unfocus();
-      FocusManager.instance.primaryFocus?.unfocus();
-    }
-
-    await showDialog<void>(
+    // Pop first, then apply selection — avoids rebuild-under-sheet crash.
+    final selected = await showModalBottomSheet<dynamic>(
       context: context,
-      barrierColor: const Color(0xB30B1220),
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (context, setModalState) {
-            final filtered = items.where((item) {
-              if (categoryFilter.isNotEmpty) {
-                final catId = _equipmentCategoryIdOf(item);
-                final catName = _equipmentCategoryNameOf(item);
-                if (catId != categoryFilter && catName != categoryFilter) {
-                  return false;
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) {
+        return _ReportSelectionPickerSheet(
+          title: title,
+          searchHint: searchHint,
+          items: items,
+          label: label,
+          subtitle: subtitle,
+          idOf: idOf,
+          selectedItem: selectedItem,
+          enableLongPressDetails: enableLongPressDetails,
+          categories: categories,
+          categoryIdOf: _equipmentCategoryIdOf,
+          categoryNameOf: _equipmentCategoryNameOf,
+          openReportTicketOf: _openReportTicketOf,
+          onLongPressDetails: enableLongPressDetails
+              ? (item, text) {
+                  showEquipmentDetailsDialog(
+                    title: "Equipment details",
+                    details: _detailsFromEquipment(item),
+                    displayLabel: text,
+                  );
                 }
-              }
-              if (search.trim().isEmpty) return true;
-              final haystack = [
-                label(item),
-                _equipmentCategoryNameOf(item),
-                if (item is Map) ...[
-                  item["equipment_asset_tag"]?.toString() ?? "",
-                  item["equipment_serial_number"]?.toString() ?? "",
-                  item["equipment_brand_name"]?.toString() ?? "",
-                  item["equipment_model"]?.toString() ?? "",
-                ],
-              ].join(" ").toLowerCase();
-              return haystack.contains(search.trim().toLowerCase());
-            }).toList();
-
-            final media = MediaQuery.of(context);
-            final maxHeight = media.size.height * 0.78;
-
-            return Dialog(
-              backgroundColor: Colors.transparent,
-              insetPadding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 24,
-              ),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: 480,
-                  maxHeight: maxHeight.clamp(320.0, 640.0),
-                ),
-                child: Material(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(24),
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 18, 14, 12),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text(
-                                    "CHOOSE AN OPTION",
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w800,
-                                      letterSpacing: 1.6,
-                                      color: _blue,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    title,
-                                    style: const TextStyle(
-                                      fontSize: 18.5,
-                                      fontWeight: FontWeight.w800,
-                                      color: _ink,
-                                    ),
-                                  ),
-                                  if (enableLongPressDetails) ...[
-                                    const SizedBox(height: 4),
-                                    const Text(
-                                      "Hold an item to see full details",
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w500,
-                                        color: _muted,
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                            Material(
-                              color: Colors.white,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                                side: const BorderSide(
-                                  color: Color(0xFFE8ECF4),
-                                ),
-                              ),
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(12),
-                                onTap: () {
-                                  dismissKeyboard();
-                                  Navigator.pop(dialogContext);
-                                },
-                                child: const SizedBox(
-                                  width: 36,
-                                  height: 36,
-                                  child: Icon(
-                                    Icons.close_rounded,
-                                    size: 18,
-                                    color: Color(0xFF6B7280),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const Divider(height: 1, color: Color(0xFFE8ECF4)),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 14, 18, 0),
-                        child: Container(
-                          height: 52,
-                          padding: const EdgeInsets.only(left: 16, right: 6),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(color: const Color(0xFFE5E7EB)),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.search_rounded,
-                                color: _ink,
-                                size: 22,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: TextField(
-                                  controller: searchController,
-                                  focusNode: searchFocus,
-                                  textInputAction: TextInputAction.search,
-                                  maxLength: InputLimits.search,
-                                  inputFormatters: [
-                                    LengthLimitingTextInputFormatter(
-                                      InputLimits.search,
-                                    ),
-                                  ],
-                                  buildCounter: (
-                                    context, {
-                                    required currentLength,
-                                    required isFocused,
-                                    maxLength,
-                                  }) =>
-                                      null,
-                                  onChanged: (value) {
-                                    setModalState(() => search = value);
-                                  },
-                                  style: const TextStyle(
-                                    color: _ink,
-                                    fontSize: 14.5,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                  decoration: InputDecoration(
-                                    isCollapsed: true,
-                                    border: InputBorder.none,
-                                    hintText: searchHint,
-                                    hintStyle: const TextStyle(
-                                      color: _placeholder,
-                                      fontSize: 14.5,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              Container(
-                                width: 1,
-                                height: 22,
-                                margin:
-                                    const EdgeInsets.symmetric(horizontal: 4),
-                                color: const Color(0xFFEEF0F4),
-                              ),
-                              IconButton(
-                                tooltip: "Search",
-                                onPressed: () => setModalState(() {}),
-                                icon: const Icon(
-                                  Icons.tune_rounded,
-                                  color: _ink,
-                                  size: 22,
-                                ),
-                                visualDensity: VisualDensity.compact,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      if (showCategoryChips)
-                        SizedBox(
-                          height: 48,
-                          child: ListView(
-                            scrollDirection: Axis.horizontal,
-                            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-                            children: [
-                              _categoryChip(
-                                label: "All",
-                                tooltip: "All classifications",
-                                selected: categoryFilter.isEmpty,
-                                onTap: () => setModalState(
-                                  () => categoryFilter = "",
-                                ),
-                              ),
-                              ...categories.map(
-                                (cat) => Padding(
-                                  padding: const EdgeInsets.only(left: 8),
-                                  child: _categoryChip(
-                                    label: cat.label,
-                                    tooltip: cat.fullName,
-                                    selected: categoryFilter == cat.key,
-                                    onTap: () => setModalState(
-                                      () => categoryFilter = cat.key,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      Expanded(
-                        child: filtered.isEmpty
-                            ? Center(
-                                child: Padding(
-                                  padding: const EdgeInsets.all(28),
-                                  child: Text(
-                                    items.isEmpty && enableLongPressDetails
-                                        ? "All equipment for this location is already added."
-                                        : categoryFilter.isNotEmpty
-                                            ? "No equipment in this classification."
-                                            : "No matches. Try another search.",
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 13,
-                                      color: _muted,
-                                    ),
-                                  ),
-                                ),
-                              )
-                            : ListView.builder(
-                                padding: const EdgeInsets.fromLTRB(
-                                  10,
-                                  8,
-                                  10,
-                                  8,
-                                ),
-                                itemCount: filtered.length,
-                                itemBuilder: (_, index) {
-                                  final item = filtered[index];
-                                  final itemId = idOf?.call(item) ??
-                                      (item is Map
-                                          ? item.values.first
-                                          : null);
-                                  final selected = selectedItem != null &&
-                                      selectedItem == itemId;
-                                  final openReportTicket =
-                                      _openReportTicketOf(item);
-                                  final text = label(item);
-
-                                  return Material(
-                                    color: selected
-                                        ? _blueSoft
-                                        : openReportTicket != null
-                                            ? const Color(0xFFFFFBEB)
-                                            : Colors.transparent,
-                                    borderRadius: BorderRadius.circular(14),
-                                    child: InkWell(
-                                      borderRadius: BorderRadius.circular(14),
-                                      onTap: () {
-                                        dismissKeyboard();
-                                        onSelected(item);
-                                        Navigator.pop(dialogContext);
-                                      },
-                                      onLongPress: enableLongPressDetails
-                                          ? () {
-                                              dismissKeyboard();
-                                              showEquipmentDetailsDialog(
-                                                title: "Equipment details",
-                                                details:
-                                                    _detailsFromEquipment(item),
-                                                displayLabel: text,
-                                              );
-                                            }
-                                          : null,
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 12,
-                                          vertical: 14,
-                                        ),
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              text,
-                                              style: TextStyle(
-                                                fontWeight: FontWeight.w600,
-                                                fontSize: 14,
-                                                color: selected ? _blue : _ink,
-                                                height: 1.35,
-                                              ),
-                                            ),
-                                            if (openReportTicket != null) ...[
-                                              const SizedBox(height: 4),
-                                              Text(
-                                                "Open report: $openReportTicket",
-                                                style: const TextStyle(
-                                                  fontSize: 11.5,
-                                                  fontWeight: FontWeight.w600,
-                                                  color: Color(0xFFB45309),
-                                                ),
-                                              ),
-                                            ],
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  );
-                                },
-                              ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 10, 18, 22),
-                        child: SizedBox(
-                          width: double.infinity,
-                          height: 56,
-                          child: FilledButton(
-                            onPressed: () {
-                              dismissKeyboard();
-                              Navigator.pop(dialogContext);
-                            },
-                            style: FilledButton.styleFrom(
-                              backgroundColor: _blue,
-                              foregroundColor: Colors.white,
-                              elevation: 0,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                            ),
-                            child: const Text(
-                              "Done",
-                              style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 17,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
+              : null,
         );
       },
     );
 
-    searchController.dispose();
-    searchFocus.dispose();
-  }
-
-  Widget _categoryChip({
-    required String label,
-    required bool selected,
-    required VoidCallback onTap,
-    String? tooltip,
-  }) {
-    final chip = Material(
-      color: selected ? const Color(0xFFEEF2FF) : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(999),
-        side: BorderSide(
-          color: selected ? _blue : const Color(0xFFE5E7EB),
-        ),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(999),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: selected ? _blue : const Color(0xFF475569),
-            ),
-          ),
-        ),
-      ),
-    );
-
-    if (tooltip == null || tooltip.trim().isEmpty) return chip;
-
-    return Tooltip(
-      message: tooltip,
-      triggerMode: TooltipTriggerMode.longPress,
-      preferBelow: true,
-      verticalOffset: 22,
-      showDuration: const Duration(seconds: 2),
-      decoration: BoxDecoration(
-        color: _ink,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      textStyle: const TextStyle(
-        color: Colors.white,
-        fontSize: 12.5,
-        fontWeight: FontWeight.w600,
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      child: chip,
-    );
+    if (!mounted || selected == null) return;
+    onSelected(selected);
   }
 
   Widget _sheetActionTile({
@@ -4655,111 +4419,120 @@ class _ReportScreenState extends State<ReportScreen>
 
   /// Step 1 of 2: employee ID + PIN (or the forgot-PIN form).
   Widget _buildGate(double topInset) {
-    return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(20, topInset + 16, 20, 32),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                decoration: BoxDecoration(
-                  color: _amber,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: const Text(
-                  "CAMPUS REPORT",
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.8,
-                    color: _ink,
+    return TeacherFlowGateShell(
+      current: _gateFlow,
+      enabled: !isVerifyingPin && !isSendingForgot,
+      blue: _blue,
+      ink: _ink,
+      muted: _muted,
+      border: _border,
+      onFlowChanged: (flow) => setState(() => _gateFlow = flow),
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(20, topInset + 16, 20, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Spacer(),
+                Material(
+                  color: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: const BorderSide(color: Color(0xFFE8ECF4)),
                   ),
-                ),
-              ),
-              const Spacer(),
-              Material(
-                color: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: const BorderSide(color: Color(0xFFE8ECF4)),
-                ),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () => Navigator.maybePop(context),
-                  child: const SizedBox(
-                    width: 36,
-                    height: 36,
-                    child: Icon(
-                      Icons.close_rounded,
-                      size: 18,
-                      color: Color(0xFF6B7280),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => Navigator.maybePop(context),
+                    child: const SizedBox(
+                      width: 36,
+                      height: 36,
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 18,
+                        color: Color(0xFF6B7280),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 22),
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: _blue,
-              borderRadius: BorderRadius.circular(14),
-              boxShadow: [
-                BoxShadow(
-                  color: _blue.withValues(alpha: 0.22),
-                  blurRadius: 18,
-                  offset: const Offset(0, 8),
-                ),
               ],
             ),
-            child: const Icon(
-              Icons.shield_outlined,
-              color: Colors.white,
-              size: 22,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            showForgotPin ? "Forgot your PIN?" : "Verify it's you",
-            style: const TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.4,
-              color: _ink,
-            ),
-          ),
-          if (showForgotPin) ...[
-            const SizedBox(height: 6),
-            const Text(
-              "We'll email you a link to set a new PIN.",
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w500,
-                color: _muted,
-                height: 1.4,
+            const SizedBox(height: 12),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              transitionBuilder: (child, animation) {
+                return FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(
+                    position: Tween<Offset>(
+                      begin: const Offset(0.04, 0),
+                      end: Offset.zero,
+                    ).animate(animation),
+                    child: child,
+                  ),
+                );
+              },
+              child: Text(
+                TeacherFlowGateShell.titleFor(_gateFlow),
+                key: ValueKey(_gateFlow),
+                style: const TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.5,
+                  height: 1.15,
+                  color: _ink,
+                ),
               ),
             ),
-          ],
-          const SizedBox(height: 24),
-          if (showForgotPin) ..._forgotPinFields() else ..._verifyFields(),
-          const SizedBox(height: 24),
-          Text(
-            showForgotPin
-                ? "No email on file? Ask the maintenance office to reset your PIN."
-                : "No PIN yet? Check your email or ask the maintenance office.",
-            style: const TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
-              color: _placeholder,
-              height: 1.45,
+            const SizedBox(height: 22),
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: _blue,
+                borderRadius: BorderRadius.circular(14),
+                boxShadow: [
+                  BoxShadow(
+                    color: _blue.withValues(alpha: 0.22),
+                    blurRadius: 18,
+                    offset: const Offset(0, 8),
+                  ),
+                ],
+              ),
+              child: const Icon(
+                Icons.shield_outlined,
+                color: Colors.white,
+                size: 22,
+              ),
             ),
-          ),
-        ],
+            const SizedBox(height: 16),
+            Text(
+              showForgotPin ? "Forgot your PIN?" : "Verify it's you",
+              style: const TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.3,
+                color: _ink,
+              ),
+            ),
+            if (showForgotPin) ...[
+              const SizedBox(height: 6),
+              const Text(
+                "We'll email you a link to set a new PIN.",
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w500,
+                  color: _muted,
+                  height: 1.4,
+                ),
+              ),
+            ],
+            const SizedBox(height: 24),
+            if (showForgotPin) ..._forgotPinFields() else ..._verifyFields(),
+          ],
+        ),
       ),
     );
   }
@@ -5606,6 +5379,367 @@ class _QuickChecksDialogState extends State<_QuickChecksDialog> {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Room / equipment picker — owns focus/controllers so closing the sheet
+/// does not hit InheritedWidget `_dependents.isEmpty` during dispose.
+class _ReportSelectionPickerSheet extends StatefulWidget {
+  final String title;
+  final String searchHint;
+  final List<dynamic> items;
+  final String Function(dynamic) label;
+  final String Function(dynamic)? subtitle;
+  final int? Function(dynamic)? idOf;
+  final dynamic selectedItem;
+  final bool enableLongPressDetails;
+  final List<({String key, String label, String fullName})> categories;
+  final String Function(dynamic) categoryIdOf;
+  final String Function(dynamic) categoryNameOf;
+  final String? Function(dynamic) openReportTicketOf;
+  final void Function(dynamic item, String text)? onLongPressDetails;
+
+  const _ReportSelectionPickerSheet({
+    required this.title,
+    required this.searchHint,
+    required this.items,
+    required this.label,
+    required this.subtitle,
+    required this.idOf,
+    required this.selectedItem,
+    required this.enableLongPressDetails,
+    required this.categories,
+    required this.categoryIdOf,
+    required this.categoryNameOf,
+    required this.openReportTicketOf,
+    this.onLongPressDetails,
+  });
+
+  @override
+  State<_ReportSelectionPickerSheet> createState() =>
+      _ReportSelectionPickerSheetState();
+}
+
+class _ReportSelectionPickerSheetState
+    extends State<_ReportSelectionPickerSheet> {
+  static const _ink = Color(0xFF1A1A2E);
+  static const _muted = Color(0xFF6B7280);
+  static const _blue = Color(0xFF0025CC);
+  static const _blueSoft = Color(0xFFF3F6FF);
+
+  final _search = TextEditingController();
+  String _categoryFilter = "";
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  void _close([dynamic result]) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    Navigator.of(context).pop(result);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final search = _search.text.trim().toLowerCase();
+    final showCategoryChips = widget.categories.isNotEmpty;
+    final filtered = widget.items.where((item) {
+      if (_categoryFilter.isNotEmpty) {
+        final catId = widget.categoryIdOf(item);
+        final catName = widget.categoryNameOf(item);
+        if (catId != _categoryFilter && catName != _categoryFilter) {
+          return false;
+        }
+      }
+      if (search.isEmpty) return true;
+      final haystack = [
+        widget.label(item),
+        widget.categoryNameOf(item),
+        if (item is Map) ...[
+          item["equipment_asset_tag"]?.toString() ?? "",
+          item["equipment_serial_number"]?.toString() ?? "",
+          item["equipment_brand_name"]?.toString() ?? "",
+          item["equipment_model"]?.toString() ?? "",
+        ],
+      ].join(" ").toLowerCase();
+      return haystack.contains(search);
+    }).toList();
+
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final sheetHeight = MediaQuery.sizeOf(context).height *
+        (showCategoryChips ? 0.68 : 0.58);
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: sheetHeight,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SizedBox(height: 10),
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE2E8F0),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 12, 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            widget.title,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              color: _ink,
+                            ),
+                          ),
+                          if (widget.enableLongPressDetails) ...[
+                            const SizedBox(height: 4),
+                            const Text(
+                              "Hold an item to see full details",
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: _muted,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: "Close",
+                      onPressed: () => _close(),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        size: 20,
+                        color: Color(0xFF6B7280),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                child: TextField(
+                  controller: _search,
+                  autofocus: false,
+                  textInputAction: TextInputAction.search,
+                  maxLength: InputLimits.search,
+                  inputFormatters: [
+                    LengthLimitingTextInputFormatter(InputLimits.search),
+                  ],
+                  buildCounter: (
+                    context, {
+                    required currentLength,
+                    required isFocused,
+                    maxLength,
+                  }) =>
+                      null,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    hintText: widget.searchHint,
+                    prefixIcon: const Icon(
+                      Icons.search_rounded,
+                      color: Color(0xFF94A3B8),
+                    ),
+                    filled: true,
+                    fillColor: const Color(0xFFF8FAFC),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: _blue),
+                    ),
+                  ),
+                ),
+              ),
+              if (showCategoryChips)
+                SizedBox(
+                  height: 44,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    children: [
+                      _chip(
+                        label: "All",
+                        selected: _categoryFilter.isEmpty,
+                        onTap: () => setState(() => _categoryFilter = ""),
+                      ),
+                      ...widget.categories.map(
+                        (cat) => Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: _chip(
+                            label: cat.label,
+                            selected: _categoryFilter == cat.key,
+                            onTap: () =>
+                                setState(() => _categoryFilter = cat.key),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              Expanded(
+                child: filtered.isEmpty
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(28),
+                          child: Text(
+                            widget.items.isEmpty &&
+                                    widget.enableLongPressDetails
+                                ? "All equipment for this room is already added."
+                                : _categoryFilter.isNotEmpty
+                                    ? "No equipment in this classification."
+                                    : "No matches. Try another search.",
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13,
+                              color: _muted,
+                            ),
+                          ),
+                        ),
+                      )
+                    : ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
+                        itemCount: filtered.length,
+                        itemBuilder: (_, index) {
+                          final item = filtered[index];
+                          final itemId = widget.idOf?.call(item) ??
+                              (item is Map ? item.values.first : null);
+                          final selected = widget.selectedItem != null &&
+                              widget.selectedItem == itemId;
+                          final openReportTicket =
+                              widget.openReportTicketOf(item);
+                          final text = widget.label(item);
+                          final sub =
+                              (widget.subtitle?.call(item) ?? "").trim();
+
+                          return ListTile(
+                            dense: true,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            tileColor: openReportTicket != null && !selected
+                                ? const Color(0xFFFFFBEB)
+                                : null,
+                            selected: selected,
+                            selectedTileColor: _blueSoft,
+                            onTap: () => _close(item),
+                            onLongPress: widget.onLongPressDetails != null
+                                ? () =>
+                                    widget.onLongPressDetails!(item, text)
+                                : null,
+                            title: Text(
+                              text,
+                              style: TextStyle(
+                                fontWeight: selected
+                                    ? FontWeight.w800
+                                    : FontWeight.w600,
+                                fontSize: 14,
+                                color: selected ? _blue : _ink,
+                              ),
+                            ),
+                            subtitle: (sub.isEmpty && openReportTicket == null)
+                                ? null
+                                : Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      if (sub.isNotEmpty)
+                                        Text(
+                                          sub,
+                                          style: const TextStyle(
+                                            color: Color(0xFF64748B),
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                      if (openReportTicket != null)
+                                        Text(
+                                          "Open report: $openReportTicket",
+                                          style: const TextStyle(
+                                            color: Color(0xFFB45309),
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                            trailing: selected
+                                ? const Icon(
+                                    Icons.check_rounded,
+                                    color: _blue,
+                                    size: 20,
+                                  )
+                                : null,
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _chip({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: selected ? const Color(0xFFEEF2FF) : Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(999),
+        side: BorderSide(
+          color: selected ? _blue : const Color(0xFFE5E7EB),
+        ),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: selected ? _blue : const Color(0xFF475569),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

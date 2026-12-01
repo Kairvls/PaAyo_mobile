@@ -175,13 +175,36 @@ class BorrowSubmitResult {
 class BorrowSlipItem {
   final String name;
   final int qty;
+  final String assetTag;
+  final String serial;
+  final String room;
 
-  const BorrowSlipItem({required this.name, required this.qty});
+  const BorrowSlipItem({
+    required this.name,
+    required this.qty,
+    this.assetTag = "",
+    this.serial = "",
+    this.room = "",
+  });
+
+  String get uniquenessLabel {
+    final bits = <String>[
+      if (assetTag.trim().isNotEmpty) assetTag.trim(),
+      if (serial.trim().isNotEmpty) "SN ${serial.trim()}",
+      if (room.trim().isNotEmpty) room.trim(),
+    ];
+    return bits.join(" · ");
+  }
 
   factory BorrowSlipItem.fromJson(Map<String, dynamic> json) {
     return BorrowSlipItem(
       name: json["name"]?.toString() ?? "Equipment",
       qty: int.tryParse(json["qty"]?.toString() ?? "") ?? 1,
+      assetTag: json["asset_tag"]?.toString() ??
+          json["assetTag"]?.toString() ??
+          "",
+      serial: json["serial"]?.toString() ?? "",
+      room: json["room"]?.toString() ?? "",
     );
   }
 }

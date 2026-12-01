@@ -7,6 +7,7 @@ import 'package:path/path.dart';
 import '../core/constants/api.dart';
 import '../models/semester_inspection.dart';
 import '../utils/api_errors.dart';
+import '../utils/semester_inspection_ui.dart';
 
 class SemesterInspectionException implements Exception {
   final String message;
@@ -94,7 +95,7 @@ class SemesterInspectionService {
     final data = res.data as Map;
     final conditions = (data["conditions"] is List)
         ? (data["conditions"] as List).map((e) => e.toString()).toList()
-        : const ["OK", "Malfunctioning", "Defective", "Destroyed"];
+        : SemesterInspectionConditions.all;
     final rooms = (data["rooms"] is List)
         ? (data["rooms"] as List).map((e) => e.toString()).toList()
         : <String>[];

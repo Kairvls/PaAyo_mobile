@@ -17,6 +17,7 @@ import '../qr/qr_scanner_screen.dart';
 import '../qr/view_details_sheets.dart';
 import '../schedule/schedule_alerts_screen.dart';
 import '../schedule/schedule_screen.dart';
+import 'summary_report_screen.dart';
 
 /// Shadows are intentionally disabled on the home screen so cards sit flat on
 /// the background instead of appearing to float.
@@ -112,6 +113,7 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
     _loadName();
     _recentFuture = _service.getRecent().then((recent) {
       _cachedRecent = recent;
+      if (mounted) setState(() {});
       // Soft daily nudge — never blocks Home permanently.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _maybeShowDailyReminder(recent);
@@ -194,7 +196,10 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
     } catch (_) {
       // Keep previous UI path; FutureBuilder handles the error state.
     }
-    if (keepScroll && mounted) _restoreScroll();
+    if (!mounted) return;
+    // Push cached recent into the Summary tab (IndexedStack child).
+    setState(() {});
+    if (keepScroll) _restoreScroll();
   }
 
   String get _todayStamp {
@@ -351,7 +356,7 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
                         ),
                         const SizedBox(width: 10),
                         _CircleIcon(
-                          icon: Icons.settings_outlined,
+                          icon: Icons.logout_rounded,
                           color: accent,
                           background: accentSoft,
                           onTap: () => _confirmLogout(context),
@@ -519,10 +524,7 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
         onHome: () => _selectTab(0),
         onEquipment: () => _selectTab(1),
         onSchedule: () => _selectTab(2),
-        onLogout: () {
-          _unfocusSearch();
-          _confirmLogout(context);
-        },
+        onSummary: () => _selectTab(3),
       ),
       body: IndexedStack(
         index: _tabIndex,
@@ -530,6 +532,12 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
           _buildHomeTab(),
           const EquipmentScreen(embedded: true),
           const ScheduleScreen(embedded: true),
+          SummaryReportScreen(
+            recent: _cachedRecent,
+            embedded: true,
+            onRefresh: _refreshRecent,
+            pushAndKeepSearchClosed: _pushAndKeepSearchClosed,
+          ),
         ],
       ),
     );
@@ -539,8 +547,8 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
     _unfocusSearch();
     if (_tabIndex == index) return;
     setState(() => _tabIndex = index);
-    // Refresh Home data whenever the user returns to it.
-    if (index == 0) _refreshRecent(keepScroll: true);
+    // Refresh Home / Summary whenever the user returns to them.
+    if (index == 0 || index == 3) _refreshRecent(keepScroll: true);
   }
 
   Widget _buildHomeTab() {
@@ -610,111 +618,16 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
           );
         }
 
-        final dateFmt = DateFormat("MMM d, yyyy");
-        final todayLabel = dateFmt.format(DateTime.now());
         final history = _filterHistoryByRange(recent.recentHistory, _recentRange);
         final chart = _overviewSeries(recent);
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SizedBox(
-              height: 148,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-                children: [
-                  _SummaryMetricCard(
-                    title: "Total Equipment",
-                    value: "${recent.equipmentCount}",
-                    dateLabel: todayLabel,
-                    sparkline: _sparkFromCount(recent.equipmentCount, up: true),
-                    changeLabel: "+${recent.equipmentCount}",
-                    changePositive: true,
-                    // Prefer overdue signal — inventory "Under Maintenance" can
-                    // be 0 while schedules are already past due.
-                    footnote: recent.overdueSchedules > 0
-                        ? "${recent.overdueSchedules} overdue schedule${recent.overdueSchedules == 1 ? '' : 's'}"
-                        : recent.underMaintenance > 0
-                            ? "${recent.underMaintenance} in maintenance"
-                            : "No overdue schedules",
-                    onTap: () => _pushAndKeepSearchClosed(
-                      Navigator.pushNamed(context, "/equipment"),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  _SummaryMetricCard(
-                    title: "Due Soon",
-                    value: "${recent.dueSoonSchedulesCount}",
-                    dateLabel: todayLabel,
-                    sparkline: _sparkFromCount(
-                      recent.dueSoonSchedulesCount,
-                      up: recent.dueSoonSchedulesCount > 0,
-                    ),
-                    changeLabel: recent.dueSoonSchedulesCount > 0
-                        ? "+${recent.dueSoonSchedulesCount}"
-                        : "0",
-                    changePositive: recent.dueSoonSchedulesCount == 0,
-                    footnote: "Within ${recent.dueSoonDays} days",
-                    onTap: () => _pushAndKeepSearchClosed(
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => const ScheduleAlertsScreen(
-                            filter: ScheduleAlertFilter.dueSoon,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  _SummaryMetricCard(
-                    title: "Overdue",
-                    value: "${recent.overdueSchedules}",
-                    dateLabel: todayLabel,
-                    sparkline: _sparkFromCount(
-                      recent.overdueSchedules,
-                      up: false,
-                    ),
-                    changeLabel: recent.overdueSchedules > 0
-                        ? "+${recent.overdueSchedules}"
-                        : "0",
-                    changePositive: recent.overdueSchedules == 0,
-                    footnote: "Past due schedules",
-                    onTap: () => _pushAndKeepSearchClosed(
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => const ScheduleAlertsScreen(
-                            filter: ScheduleAlertFilter.overdue,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  _SummaryMetricCard(
-                    title: "Under Maintenance",
-                    value: "${recent.underMaintenance}",
-                    dateLabel: todayLabel,
-                    sparkline:
-                        _sparkFromCount(recent.underMaintenance, up: true),
-                    changeLabel: "${recent.attentionEquipment.length} units",
-                    changePositive: true,
-                    footnote: "Needs attention",
-                    onTap: () => _pushAndKeepSearchClosed(
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => const EquipmentScreen(
-                            attentionOnly: true,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+            SummaryReportHomeSection(
+              recent: recent,
+              onOpenModule: () => _selectTab(3),
+              pushAndKeepSearchClosed: _pushAndKeepSearchClosed,
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
@@ -2366,14 +2279,14 @@ class _BottomBar extends StatelessWidget {
   final VoidCallback onHome;
   final VoidCallback onEquipment;
   final VoidCallback onSchedule;
-  final VoidCallback onLogout;
+  final VoidCallback onSummary;
 
   const _BottomBar({
     required this.currentIndex,
     required this.onHome,
     required this.onEquipment,
     required this.onSchedule,
-    required this.onLogout,
+    required this.onSummary,
   });
 
   @override
@@ -2422,9 +2335,10 @@ class _BottomBar extends StatelessWidget {
                 onTap: onSchedule,
               ),
               _BottomItem(
-                icon: Icons.logout_rounded,
-                label: "Logout",
-                onTap: onLogout,
+                icon: Icons.insights_rounded,
+                label: "Summary",
+                active: currentIndex == 3,
+                onTap: onSummary,
               ),
             ],
           ),

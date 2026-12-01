@@ -18,6 +18,7 @@ import 'screens/auth/login_screen.dart';
 import 'screens/room_inspection/room_inspections_screen.dart';
 import 'screens/semester/semester_inspections_screen.dart';
 import 'widgets/auth_gate.dart';
+import 'widgets/teacher_flow_switcher.dart';
 
 void main() {
   final widgetsBinding = WidgetsFlutterBinding.ensureInitialized();
@@ -41,8 +42,6 @@ class PaAyoMobile extends StatelessWidget {
         '/home': (_) => const HomeScreen(),
         '/dashboard': (_) => const AuthGate(child: MaintenanceHomeScreen()),
         '/login': (_) => const LoginScreen(),
-        '/report': (_) => const ReportScreen(),
-        '/borrow': (_) => const BorrowScreen(),
         '/scanner': (_) => const AuthGate(child: QRScannerScreen()),
         '/equipment': (_) => const AuthGate(child: EquipmentScreen()),
         '/history': (_) => const AuthGate(child: HistoryScreen()),
@@ -53,6 +52,37 @@ class PaAyoMobile extends StatelessWidget {
         '/reports': (_) => const AuthGate(child: ReportsScreen()),
         '/semester-inspections': (_) =>
             const AuthGate(child: SemesterInspectionsScreen()),
+      },
+      onGenerateRoute: (settings) {
+        final args = settings.arguments;
+        final startForm = args is Map && args["startForm"] == true;
+        final startVerified = args is Map && args["startVerified"] == true;
+        final employeeId = args is Map ? args["employeeId"]?.toString() : null;
+        final reporterName =
+            args is Map ? args["reporterName"]?.toString() : null;
+        final Widget? page = switch (settings.name) {
+          '/report' => ReportScreen(
+              startVerified: startVerified,
+              initialEmployeeId: employeeId,
+              initialReporterName: reporterName,
+            ),
+          '/borrow' => BorrowScreen(startInForm: startForm),
+          _ => null,
+        };
+        if (page == null) return null;
+
+        // Instant swap after PIN verify when crossing modules (no fade lag).
+        if (startForm || startVerified) {
+          return teacherFlowSwitchRoute(
+            page: page,
+            forward: settings.name == '/borrow',
+            name: settings.name,
+          );
+        }
+        return MaterialPageRoute<void>(
+          builder: (_) => page,
+          settings: settings,
+        );
       },
     );
   }
