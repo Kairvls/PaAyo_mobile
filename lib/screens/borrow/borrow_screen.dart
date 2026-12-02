@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show FontFeature;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -24,7 +26,7 @@ class BorrowScreen extends StatefulWidget {
   State<BorrowScreen> createState() => _BorrowScreenState();
 }
 
-enum _BorrowPhase { pin, form, success, status }
+enum _BorrowPhase { pin, blocked, form, success, status }
 
 enum _GateTone { error, warn, info }
 
@@ -66,6 +68,7 @@ class _BorrowScreenState extends State<BorrowScreen>
   final _search = TextEditingController();
   final _location = TextEditingController();
   final _purpose = TextEditingController();
+  final _urgentPurpose = TextEditingController();
   final FocusNode _pinFocus = FocusNode();
 
   late final AnimationController _pinShake = AnimationController(
@@ -92,6 +95,14 @@ class _BorrowScreenState extends State<BorrowScreen>
 
   BorrowBorrower? _borrower;
   BorrowCaution _caution = BorrowCaution.fromJson(null);
+  BorrowBlockStatus _blockStatus = const BorrowBlockStatus();
+  Timer? _passTimer;
+  DateTime? _passEndsAt;
+  Duration _passRemaining = Duration.zero;
+  bool _showBlockedDetails = true;
+  bool _submittingUrgent = false;
+  String? _urgentError;
+  String? _urgentSuccess;
   List<BorrowCatalogItem> _catalog = const [];
   final Map<int, int> _cart = {};
   /// Collapsible "Equipment to borrow" list (report-style cart).
@@ -172,8 +183,8 @@ class _BorrowScreenState extends State<BorrowScreen>
       if (item.available <= 0) continue;
       final room = item.room.trim();
       if (room.isEmpty) continue;
-      roomCounts[room] = (roomCounts[room] ?? 0) + item.available;
-      totalAvailable += item.available;
+      roomCounts[room] = (roomCounts[room] ?? 0) + 1;
+      totalAvailable += 1;
     }
 
     final selected = await showModalBottomSheet<String>(
@@ -202,6 +213,7 @@ class _BorrowScreenState extends State<BorrowScreen>
 
   @override
   void dispose() {
+    _stopPassTimer();
     _catalogScroll.dispose();
     _employeeId.dispose();
     _pin.dispose();
@@ -209,6 +221,7 @@ class _BorrowScreenState extends State<BorrowScreen>
     _search.dispose();
     _location.dispose();
     _purpose.dispose();
+    _urgentPurpose.dispose();
     _pinFocus.dispose();
     _pinShake.dispose();
     // Keep token when handing off to Report after PIN verify.
@@ -398,10 +411,21 @@ class _BorrowScreenState extends State<BorrowScreen>
       claim = const TimeOfDay(hour: 17, minute: 0);
     }
 
+    final blockStatus = BorrowBlockStatus.fromJson(
+      data["block_status"] is Map
+          ? Map<String, dynamic>.from(data["block_status"] as Map)
+          : null,
+    );
+
     setState(() {
       _busy = false;
       isVerifyingPin = false;
-      _phase = _BorrowPhase.form;
+      _blockStatus = blockStatus;
+      _syncPassTimer(blockStatus);
+      _urgentError = null;
+      _phase = blockStatus.isRestricted
+          ? _BorrowPhase.blocked
+          : _BorrowPhase.form;
       showForgotPin = false;
       gateMessage = null;
       _borrower = BorrowBorrower.fromJson(
@@ -573,9 +597,9 @@ class _BorrowScreenState extends State<BorrowScreen>
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(_radius),
           ),
-          title: const Text("Overdue loans"),
+          title: const Text("Unreturned Item"),
           content: Text(
-            "You have ${_caution.overdue} overdue item"
+            "You have ${_caution.overdue} unreturned item"
             "${_caution.overdue == 1 ? '' : 's'}. "
             "You can still submit — Property may delay or decline until returns "
             "are cleared.",
@@ -642,6 +666,23 @@ class _BorrowScreenState extends State<BorrowScreen>
       return;
     }
 
+    if (data["blocked"] == true) {
+      final blockStatus = BorrowBlockStatus.fromJson(
+        data["block_status"] is Map
+            ? Map<String, dynamic>.from(data["block_status"] as Map)
+            : null,
+      );
+      setState(() {
+        _busy = false;
+        _blockStatus = blockStatus;
+        _stopPassTimer();
+        _phase = _BorrowPhase.blocked;
+        _error = null;
+        _urgentError = data["message"]?.toString();
+      });
+      return;
+    }
+
     if (data["success"] != true) {
       setState(() {
         _busy = false;
@@ -653,6 +694,7 @@ class _BorrowScreenState extends State<BorrowScreen>
       return;
     }
 
+    _stopPassTimer();
     setState(() {
       _busy = false;
       _phase = _BorrowPhase.success;
@@ -707,13 +749,7 @@ class _BorrowScreenState extends State<BorrowScreen>
         adjusted.add("Removed unavailable item from cart.");
         continue;
       }
-      final qty = entry.value > fresh.available ? fresh.available : entry.value;
-      if (qty < entry.value) {
-        adjusted.add(
-          "${fresh.name} reduced to $qty (only ${fresh.available} available).",
-        );
-      }
-      nextCart[entry.key] = qty;
+      nextCart[entry.key] = 1;
     }
 
     setState(() {
@@ -761,41 +797,403 @@ class _BorrowScreenState extends State<BorrowScreen>
     }).toList();
   }
 
-  /// Catalog / cart subtitle — mirrors web `meta(item)`.
+  /// Catalog / cart subtitle — individual asset tracking metadata.
   static String catalogMeta(BorrowCatalogItem item) {
-    final isBulk =
-        item.tracking == "Bulk" || item.available > 1;
     final brandModel = [
       if (item.brand.trim().isNotEmpty) item.brand.trim(),
       if (item.model.trim().isNotEmpty) item.model.trim(),
     ].join(" ");
     return [
-      if (isBulk) "Bulk lot",
       if (item.assetTag.isNotEmpty) item.assetTag,
       if (item.serial.isNotEmpty) "SN ${item.serial}",
       if (brandModel.isNotEmpty) brandModel,
       if (item.room.isNotEmpty) item.room,
-      if (isBulk) "${item.available} available",
       if (item.pending > 0) "${item.pending} pending",
     ].join(" · ");
+  }
+
+  void _stopPassTimer() {
+    _passTimer?.cancel();
+    _passTimer = null;
+    _passEndsAt = null;
+    _passRemaining = Duration.zero;
+  }
+
+  void _syncPassTimer(BorrowBlockStatus status) {
+    _passTimer?.cancel();
+    _passTimer = null;
+    if (!status.blocked || !status.hasActivePass) {
+      _passEndsAt = null;
+      _passRemaining = Duration.zero;
+      return;
+    }
+
+    final now = DateTime.now();
+    final expiresRaw = status.passExpiresAt ?? "";
+    final parsed = expiresRaw.isNotEmpty
+        ? DateTime.tryParse(expiresRaw)?.toLocal()
+        : null;
+
+    // Prefer exact server ISO expiry (matches web without HTTP latency drift),
+    // falling back to server remaining seconds if the device clock is skewed.
+    final DateTime target;
+    if (parsed != null && parsed.isAfter(now)) {
+      final isoSecs = parsed.difference(now).inSeconds;
+      final serverSecs = status.passRemainingSeconds;
+      if (serverSecs > 0 && (isoSecs - serverSecs).abs() > 10) {
+        target = now.add(Duration(seconds: serverSecs));
+      } else {
+        target = parsed;
+      }
+    } else if (status.passRemainingSeconds > 0) {
+      target = now.add(Duration(seconds: status.passRemainingSeconds));
+    } else {
+      target = now.add(
+        Duration(
+          minutes: status.passRemainingMinutes > 0
+              ? status.passRemainingMinutes
+              : 1,
+        ),
+      );
+    }
+
+    _passEndsAt = target;
+    _passRemaining = target.difference(now);
+
+    _passTimer = Timer.periodic(const Duration(milliseconds: 250), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      final end = _passEndsAt;
+      if (end == null) {
+        timer.cancel();
+        return;
+      }
+      final left = end.difference(DateTime.now());
+      if (left <= Duration.zero) {
+        timer.cancel();
+        _passTimer = null;
+        setState(() {
+          _passRemaining = Duration.zero;
+          _blockStatus = BorrowBlockStatus(
+            blocked: _blockStatus.blocked,
+            blockId: _blockStatus.blockId,
+            reason: _blockStatus.reason,
+            blockedAt: _blockStatus.blockedAt,
+            hasActivePass: false,
+          );
+          if (_phase == _BorrowPhase.form) {
+            _phase = _BorrowPhase.blocked;
+            _urgentError =
+                "Your 1-hour urgent borrow pass has expired. Submit a new urgent request if you still need to borrow.";
+          }
+        });
+        return;
+      }
+      if (left.inSeconds != _passRemaining.inSeconds) {
+        setState(() => _passRemaining = left);
+      }
+    });
+  }
+
+  String _formatPassCountdown() {
+    final totalSecs = _passRemaining.inSeconds;
+    if (totalSecs <= 0) {
+      return "${_blockStatus.passRemainingMinutes} min left";
+    }
+    final hours = totalSecs ~/ 3600;
+    final mins = (totalSecs % 3600) ~/ 60;
+    final secs = totalSecs % 60;
+    final mm = mins.toString().padLeft(2, "0");
+    final ss = secs.toString().padLeft(2, "0");
+    if (hours > 0) {
+      return "${hours}h ${mm}m ${ss}s left";
+    }
+    return "$mm:$ss left";
   }
 
   void _clearFromCart(int id) {
     setState(() => _cart.remove(id));
   }
 
-  void _setCartQty(BorrowCatalogItem item, int qty) {
-    final max = item.available;
-    var next = qty;
-    if (next < 1) {
-      _clearFromCart(item.id);
-      return;
+  Future<void> _showEquipmentDetails(
+    BorrowCatalogItem item, {
+    required bool inCart,
+  }) async {
+    HapticFeedback.mediumImpact();
+    final assetTag = item.assetTag.trim();
+    final serial = item.serial.trim();
+    final brand = item.brand.trim();
+    final model = item.model.trim();
+    final room = item.room.trim();
+
+    Widget detailRow(String label, String value, {bool monospace = false}) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 112,
+              child: Text(
+                label,
+                style: const TextStyle(
+                  color: _muted,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                value,
+                style: TextStyle(
+                  color: _ink,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  fontFamily: monospace ? "monospace" : null,
+                  height: 1.3,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
     }
-    if (next > max) next = max;
-    setState(() {
-      _cart[item.id] = next;
-      _error = null;
-    });
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.white,
+        elevation: 0,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: _blue.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(
+                        Icons.inventory_2_outlined,
+                        color: _blue,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.name,
+                            style: const TextStyle(
+                              color: _ink,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              height: 1.25,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: inCart
+                                      ? _blue.withValues(alpha: 0.1)
+                                      : const Color(0xFFECFDF5),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  inCart ? "In borrow list" : "Available",
+                                  style: TextStyle(
+                                    color: inCart
+                                        ? _blue
+                                        : const Color(0xFF047857),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              if (item.pending > 0)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFFFBEB),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    "${item.pending} pending",
+                                    style: const TextStyle(
+                                      color: Color(0xFFB45309),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      icon: const Icon(Icons.close_rounded, size: 20),
+                      color: _muted,
+                      visualDensity: VisualDensity.compact,
+                      tooltip: "Close",
+                    ),
+                  ],
+                ),
+                if (assetTag.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: _border),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.qr_code_2_rounded,
+                          size: 18,
+                          color: _blue,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                "UNIQUE ASSET TAG",
+                                style: TextStyle(
+                                  color: _muted,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.6,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                assetTag,
+                                style: const TextStyle(
+                                  color: _ink,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w800,
+                                  fontFamily: "monospace",
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                const Divider(height: 1, color: _border),
+                const SizedBox(height: 6),
+                detailRow(
+                  "Asset tag",
+                  assetTag.isNotEmpty ? assetTag : "Not assigned",
+                  monospace: assetTag.isNotEmpty,
+                ),
+                detailRow(
+                  "Serial number",
+                  serial.isNotEmpty ? serial : "—",
+                  monospace: serial.isNotEmpty,
+                ),
+                detailRow("Brand", brand.isNotEmpty ? brand : "—"),
+                detailRow("Model", model.isNotEmpty ? model : "—"),
+                detailRow("Room", room.isNotEmpty ? room : "—"),
+                detailRow("Tracking", "Individual (Qty 1)"),
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      child: const Text("Close"),
+                    ),
+                    const SizedBox(width: 8),
+                    if (inCart)
+                      FilledButton.icon(
+                        onPressed: () {
+                          Navigator.of(ctx).pop();
+                          _clearFromCart(item.id);
+                        },
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFFBE123C),
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        icon: const Icon(Icons.delete_outline_rounded, size: 17),
+                        label: const Text("Remove"),
+                      )
+                    else
+                      FilledButton.icon(
+                        onPressed: () {
+                          Navigator.of(ctx).pop();
+                          final err = _addToCart(item, announce: true);
+                          if (err != null && mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                behavior: SnackBarBehavior.floating,
+                                content: Text(err),
+                              ),
+                            );
+                          }
+                        },
+                        style: FilledButton.styleFrom(
+                          backgroundColor: _blue,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        icon: const Icon(Icons.add_rounded, size: 17),
+                        label: const Text("Add to list"),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   /// Returns null on success, otherwise a short user-facing reason.
@@ -804,11 +1202,11 @@ class _BorrowScreenState extends State<BorrowScreen>
     if (item.available <= 0) {
       return "${item.name} has nothing available right now.";
     }
-    if (current >= item.available) {
-      return "All available units of ${item.name} (${item.available}) are already added.";
+    if (current >= 1) {
+      return "${item.name} is already in your borrow list.";
     }
     setState(() {
-      _cart[item.id] = current + 1;
+      _cart[item.id] = 1;
       // Leave cart expand/collapse to the user — Add must not force it open.
       _error = null;
     });
@@ -911,15 +1309,6 @@ class _BorrowScreenState extends State<BorrowScreen>
     final err = _addToCart(item);
     if (err != null) return (error: err, name: item.name);
     return (error: null, name: item.name);
-  }
-
-  void _removeFromCart(int id) {
-    final current = _cart[id] ?? 0;
-    if (current <= 1) {
-      _clearFromCart(id);
-    } else {
-      setState(() => _cart[id] = current - 1);
-    }
   }
 
   Future<void> _pickDay({required bool claim}) async {
@@ -1051,6 +1440,85 @@ class _BorrowScreenState extends State<BorrowScreen>
     return false;
   }
 
+  Future<void> _submitUrgentRequest() async {
+    if (_submittingUrgent) return;
+    final text = _urgentPurpose.text.trim();
+    if (text.length < 10) {
+      setState(() {
+        _urgentError =
+            "Please explain why this borrow is urgent (at least 10 characters).";
+        _urgentSuccess = null;
+      });
+      return;
+    }
+    if (text.length > 800) {
+      setState(() {
+        _urgentError = "Explanation must be 800 characters or fewer.";
+        _urgentSuccess = null;
+      });
+      return;
+    }
+
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _submittingUrgent = true;
+      _urgentError = null;
+      _urgentSuccess = null;
+    });
+
+    final data = await _api.submitUrgentBorrowRequest(text);
+    if (!mounted) return;
+
+    if (data["pin_required"] == true) {
+      setState(() {
+        _submittingUrgent = false;
+        _phase = _BorrowPhase.pin;
+        showForgotPin = false;
+        gateMessage = data["message"]?.toString() ??
+            "Your verification expired. Enter your employee ID and PIN again.";
+        gateMessageTone = _GateTone.error;
+      });
+      return;
+    }
+
+    if (data["success"] != true) {
+      setState(() {
+        _submittingUrgent = false;
+        _urgentError = ApiErrors.failureMessage(
+          data,
+          fallback: "Could not submit your urgent borrow request.",
+        );
+      });
+      return;
+    }
+
+    final updatedBlock = data["block_status"] is Map
+        ? BorrowBlockStatus.fromJson(
+            Map<String, dynamic>.from(data["block_status"] as Map),
+          )
+        : BorrowBlockStatus(
+            blocked: _blockStatus.blocked,
+            blockId: _blockStatus.blockId,
+            reason: _blockStatus.reason,
+            blockedAt: _blockStatus.blockedAt,
+            hasActivePass: _blockStatus.hasActivePass,
+            pendingRequest: data["pending_request"] is Map
+                ? BorrowPendingOverride.fromJson(
+                    Map<String, dynamic>.from(data["pending_request"] as Map),
+                  )
+                : null,
+          );
+
+    setState(() {
+      _submittingUrgent = false;
+      _blockStatus = updatedBlock;
+      _urgentPurpose.clear();
+      _urgentError = null;
+      _urgentSuccess = data["message"]?.toString() ??
+          "Your urgent borrow request was sent to the System Administrator.";
+    });
+  }
+
   /// Leave the borrow form for PIN verify (phase 1), not home.
   void _returnToPinGate() {
     FocusManager.instance.primaryFocus?.unfocus();
@@ -1062,6 +1530,13 @@ class _BorrowScreenState extends State<BorrowScreen>
       _borrower = null;
       _catalog = const [];
       _caution = BorrowCaution.fromJson(null);
+      _blockStatus = const BorrowBlockStatus();
+      _stopPassTimer();
+      _showBlockedDetails = true;
+      _urgentPurpose.clear();
+      _urgentError = null;
+      _urgentSuccess = null;
+      _submittingUrgent = false;
       _cart.clear();
       _location.clear();
       _purpose.clear();
@@ -1223,6 +1698,7 @@ class _BorrowScreenState extends State<BorrowScreen>
           backgroundColor: _page,
           body: switch (_phase) {
             _BorrowPhase.pin => _buildGate(topInset),
+            _BorrowPhase.blocked => _buildBlocked(topInset),
             _BorrowPhase.form => _buildForm(topInset),
             _BorrowPhase.success => _buildSuccess(topInset),
             _BorrowPhase.status => _buildStatus(topInset),
@@ -1672,26 +2148,12 @@ class _BorrowScreenState extends State<BorrowScreen>
                                 ),
                                 child: _CartRow(
                                   item: entry.item,
-                                  qty: entry.qty,
-                                  onMinus: () =>
-                                      _removeFromCart(entry.item.id),
-                                  onPlus: () {
-                                    final err = _addToCart(entry.item);
-                                    if (err != null && mounted) {
-                                      ScaffoldMessenger.of(context)
-                                          .showSnackBar(
-                                        SnackBar(
-                                          behavior:
-                                              SnackBarBehavior.floating,
-                                          content: Text(err),
-                                        ),
-                                      );
-                                    }
-                                  },
                                   onRemove: () =>
                                       _clearFromCart(entry.item.id),
-                                  onQtyChanged: (qty) =>
-                                      _setCartQty(entry.item, qty),
+                                  onLongPress: () => _showEquipmentDetails(
+                                    entry.item,
+                                    inCart: true,
+                                  ),
                                 ),
                               );
                             },
@@ -1936,6 +2398,11 @@ class _BorrowScreenState extends State<BorrowScreen>
                                             );
                                           }
                                         },
+                                        onLongPress: () =>
+                                            _showEquipmentDetails(
+                                          item,
+                                          inCart: false,
+                                        ),
                                       ),
                                     );
                                   },
@@ -2683,6 +3150,460 @@ class _BorrowScreenState extends State<BorrowScreen>
     );
   }
 
+  Widget _buildBlocked(double topInset) {
+    final pending = _blockStatus.pendingRequest;
+    final rejected = _blockStatus.latestRejected;
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(20, topInset + 16, 20, 32),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _pageHeader(
+            title: "Borrowing restricted",
+            icon: Icons.block_rounded,
+            onSecondary: _busy ? null : _loadStatus,
+            secondaryIcon: Icons.receipt_long_rounded,
+            secondaryTooltip: "My slips",
+            secondaryNotice: _caution.hasAny,
+            secondaryBadgeCount: _caution.open,
+            onClose: _returnToPinGate,
+          ),
+          const SizedBox(height: 14),
+          _borrowerCard(),
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFF1F2),
+              borderRadius: BorderRadius.circular(_radius),
+              border: Border.all(color: const Color(0xFFFECDD3)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                InkWell(
+                  borderRadius: BorderRadius.circular(_radius),
+                  onTap: () => setState(
+                    () => _showBlockedDetails = !_showBlockedDetails,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 13, 12, 13),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.gpp_bad_outlined,
+                          size: 20,
+                          color: Color(0xFFBE123C),
+                        ),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            "Your borrowing access is currently blocked",
+                            style: TextStyle(
+                              color: Color(0xFF9F1239),
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        if (!_showBlockedDetails && _caution.overdue > 0) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFECDD3),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              "${_caution.overdue}",
+                              style: const TextStyle(
+                                color: Color(0xFF9F1239),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(width: 4),
+                        Icon(
+                          _showBlockedDetails
+                              ? Icons.keyboard_arrow_up_rounded
+                              : Icons.keyboard_arrow_down_rounded,
+                          size: 20,
+                          color: const Color(0xFFBE123C),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (_showBlockedDetails)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _blockStatus.reason.isNotEmpty
+                              ? _blockStatus.reason
+                              : "Return your overdue equipment to restore borrowing access.",
+                          style: const TextStyle(
+                            color: Color(0xFF881337),
+                            fontSize: 12.5,
+                            height: 1.4,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        if (_blockStatus.blockedAt.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            "Since ${_blockStatus.blockedAt}",
+                            style: const TextStyle(
+                              color: Color(0xFFBE123C),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                        if (_caution.overdueItems.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          const Divider(height: 1, color: Color(0xFFFECDD3)),
+                          const SizedBox(height: 10),
+                          const Text(
+                            "UNRETURNED ITEMS",
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.6,
+                              color: Color(0xFF9F1239),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          for (final item in _caution.overdueItems)
+                            Container(
+                              width: double.infinity,
+                              margin: const EdgeInsets.only(bottom: 6),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.8),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: const Color(0xFFFECDD3),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          item.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Color(0xFF881337),
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        if (item.assetTag.isNotEmpty) ...[
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            item.assetTag,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: Color(0xFFBE123C),
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w700,
+                                              fontFamily: "monospace",
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                  if (item.daysLabel.isNotEmpty) ...[
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      item.daysLabel,
+                                      style: const TextStyle(
+                                        color: Color(0xFFBE123C),
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                        ],
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          if (pending != null) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFFBEB),
+                borderRadius: BorderRadius.circular(_radius),
+                border: Border.all(color: const Color(0xFFFDE68A)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(
+                        Icons.hourglass_top_rounded,
+                        size: 18,
+                        color: Color(0xFFB45309),
+                      ),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          "Urgent borrow request pending review",
+                          style: TextStyle(
+                            color: Color(0xFF92400E),
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (_urgentSuccess != null) ...[
+                    Text(
+                      _urgentSuccess!,
+                      style: const TextStyle(
+                        color: Color(0xFF78350F),
+                        fontSize: 12.5,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  Text(
+                    "Submitted purpose: ${pending.urgentPurpose}",
+                    style: const TextStyle(
+                      color: Color(0xFF78350F),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      height: 1.4,
+                    ),
+                  ),
+                  if (pending.createdAt.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      "Sent ${pending.createdAt} · Once approved, you'll receive a 1-hour borrowing pass.",
+                      style: const TextStyle(
+                        color: Color(0xFFB45309),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 46,
+                    child: OutlinedButton.icon(
+                      onPressed: _busy ? null : _loadBootstrap,
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: const Text(
+                        "Check approval status",
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF92400E),
+                        side: const BorderSide(color: Color(0xFFF59E0B)),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else ...[
+            if (rejected != null) ...[
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(_radiusSm),
+                  border: Border.all(color: _border),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      "Previous urgent request was declined",
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: _ink,
+                      ),
+                    ),
+                    if (rejected.reviewRemarks.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        "Remarks: ${rejected.reviewRemarks}",
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: _muted,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                    if (rejected.reviewedAt.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        "Reviewed ${rejected.reviewedAt}",
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: _placeholder,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+            const Text(
+              "Need to borrow urgently?",
+              style: TextStyle(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w800,
+                color: _ink,
+              ),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              "Admin approval grants a 1-hour monitored pass.",
+              style: TextStyle(
+                fontSize: 12.5,
+                color: _muted,
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _urgentPurpose,
+              minLines: 3,
+              maxLines: 5,
+              maxLength: 800,
+              inputFormatters: [LengthLimitingTextInputFormatter(800)],
+              onChanged: (_) {
+                if (_urgentError != null) setState(() => _urgentError = null);
+              },
+              style: const TextStyle(
+                fontSize: 14,
+                color: _ink,
+                fontWeight: FontWeight.w500,
+              ),
+              decoration: InputDecoration(
+                hintText:
+                    "State why this borrow is urgent (e.g. class exam, scheduled event)...",
+                hintStyle: const TextStyle(color: _placeholder, fontSize: 13.5),
+                filled: true,
+                fillColor: Colors.white,
+                contentPadding: const EdgeInsets.all(14),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(_radiusSm),
+                  borderSide: const BorderSide(color: _border),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(_radiusSm),
+                  borderSide: BorderSide(
+                    color: _urgentError != null
+                        ? const Color(0xFFDC2626)
+                        : _border,
+                  ),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(_radiusSm),
+                  borderSide: const BorderSide(color: _blue, width: 1.4),
+                ),
+              ),
+            ),
+            if (_urgentError != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                _urgentError!,
+                style: const TextStyle(
+                  color: Color(0xFFDC2626),
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: FilledButton(
+                onPressed: _submittingUrgent ? null : _submitUrgentRequest,
+                style: FilledButton.styleFrom(
+                  backgroundColor: _blue,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+                child: _submittingUrgent
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Text(
+                        "Submit urgent borrow request",
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14.5,
+                        ),
+                      ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Center(
+            child: TextButton(
+              onPressed: _returnToPinGate,
+              child: const Text(
+                "Back to PIN sign-in",
+                style: TextStyle(
+                  color: _muted,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildForm(double topInset) {
     final filtered = _filteredCatalog;
     final cartCount = _cart.values.fold<int>(0, (a, b) => a + b);
@@ -2726,6 +3647,55 @@ class _BorrowScreenState extends State<BorrowScreen>
           ),
           const SizedBox(height: 14),
           _borrowerCard(),
+          if (_blockStatus.blocked && _blockStatus.hasActivePass) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFECFDF5),
+                borderRadius: BorderRadius.circular(_radiusSm),
+                border: Border.all(color: const Color(0xFFA7F3D0)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(
+                    Icons.timer_outlined,
+                    size: 18,
+                    color: Color(0xFF047857),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          "Urgent borrow pass active · ${_formatPassCountdown()}",
+                          style: const TextStyle(
+                            color: Color(0xFF065F46),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          "Valid until ${_blockStatus.passExpiresTime ?? _blockStatus.passExpiresAt ?? 'expiry'}. This borrow will be monitored for on-time return.",
+                          style: const TextStyle(
+                            color: Color(0xFF047857),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            height: 1.35,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (_error != null) ...[
             const SizedBox(height: 10),
             Container(
@@ -3669,10 +4639,12 @@ class _DateTimeChip extends StatelessWidget {
 class _CatalogTile extends StatelessWidget {
   final BorrowCatalogItem item;
   final VoidCallback onAdd;
+  final VoidCallback onLongPress;
 
   const _CatalogTile({
     required this.item,
     required this.onAdd,
+    required this.onLongPress,
   });
 
   @override
@@ -3680,6 +4652,7 @@ class _CatalogTile extends StatelessWidget {
     final meta = _BorrowScreenState.catalogMeta(item);
     return InkWell(
       onTap: onAdd,
+      onLongPress: onLongPress,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
         child: Row(
@@ -3754,64 +4727,58 @@ class _CatalogTile extends StatelessWidget {
 
 class _CartRow extends StatelessWidget {
   final BorrowCatalogItem item;
-  final int qty;
-  final VoidCallback onMinus;
-  final VoidCallback onPlus;
   final VoidCallback onRemove;
-  final ValueChanged<int> onQtyChanged;
+  final VoidCallback onLongPress;
 
   const _CartRow({
     required this.item,
-    required this.qty,
-    required this.onMinus,
-    required this.onPlus,
     required this.onRemove,
-    required this.onQtyChanged,
+    required this.onLongPress,
   });
 
   @override
   Widget build(BuildContext context) {
     final meta = _BorrowScreenState.catalogMeta(item);
-    final singleUnit = item.available <= 1;
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Expanded(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFF0F172A),
-                    fontSize: 13.5,
-                  ),
-                ),
-                if (meta.isNotEmpty) ...[
-                  const SizedBox(height: 2),
+    return InkWell(
+      onLongPress: onLongPress,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   Text(
-                    meta,
+                    item.name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      color: Color(0xFF64748B),
-                      fontSize: 11.5,
-                      height: 1.25,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF0F172A),
+                      fontSize: 13.5,
                     ),
                   ),
+                  if (meta.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      meta,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF64748B),
+                        fontSize: 11.5,
+                        height: 1.25,
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          if (singleUnit)
+            const SizedBox(width: 8),
             Container(
               height: 36,
               padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -3828,90 +4795,16 @@ class _CartRow extends StatelessWidget {
                   color: Color(0xFF475569),
                 ),
               ),
-            )
-          else ...[
-            Container(
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: const Color(0xFFE2E8F0)),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    onPressed: qty <= 1 ? null : onMinus,
-                    icon: const Icon(Icons.remove_rounded, size: 16),
-                    color: const Color(0xFF475569),
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints(
-                      minWidth: 32,
-                      minHeight: 36,
-                    ),
-                  ),
-                  SizedBox(
-                    width: 36,
-                    child: TextFormField(
-                      key: ValueKey("qty-${item.id}-$qty"),
-                      initialValue: "$qty",
-                      keyboardType: TextInputType.number,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 13,
-                        color: Color(0xFF0F172A),
-                      ),
-                      inputFormatters: [
-                        FilteringTextInputFormatter.digitsOnly,
-                        LengthLimitingTextInputFormatter(4),
-                      ],
-                      decoration: const InputDecoration(
-                        isDense: true,
-                        border: InputBorder.none,
-                        contentPadding: EdgeInsets.symmetric(vertical: 8),
-                      ),
-                      onFieldSubmitted: (raw) {
-                        final parsed = int.tryParse(raw.trim());
-                        onQtyChanged(parsed ?? qty);
-                      },
-                      onChanged: (raw) {
-                        if (raw.isEmpty) return;
-                        final parsed = int.tryParse(raw);
-                        if (parsed != null) onQtyChanged(parsed);
-                      },
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: qty >= item.available ? null : onPlus,
-                    icon: const Icon(Icons.add_rounded, size: 16),
-                    color: const Color(0xFF0025CC),
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints(
-                      minWidth: 32,
-                      minHeight: 36,
-                    ),
-                  ),
-                ],
-              ),
             ),
-            const SizedBox(width: 6),
-            Text(
-              "of ${item.available}",
-              style: const TextStyle(
-                color: Color(0xFF64748B),
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-              ),
+            IconButton(
+              onPressed: onRemove,
+              icon: const Icon(Icons.delete_outline_rounded, size: 20),
+              color: const Color(0xFFBE123C),
+              tooltip: "Remove",
+              visualDensity: VisualDensity.compact,
             ),
           ],
-          IconButton(
-            onPressed: onRemove,
-            icon: const Icon(Icons.delete_outline_rounded, size: 20),
-            color: const Color(0xFFBE123C),
-            tooltip: "Remove",
-            visualDensity: VisualDensity.compact,
-          ),
-        ],
+        ),
       ),
     );
   }

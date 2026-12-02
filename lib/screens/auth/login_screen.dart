@@ -334,7 +334,7 @@ class _LoginScreenState extends State<LoginScreen> {
     } else {
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(
-          builder: (_) => const HomeScreen(initialPage: 2),
+          builder: (_) => const HomeScreen(initialPage: 1),
         ),
       );
     }

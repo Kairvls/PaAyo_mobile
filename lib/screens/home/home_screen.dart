@@ -44,22 +44,13 @@ class _HomeScreenState extends State<HomeScreen>
 
   static const _actions = [
     _HomeAction(
-      eyebrow:  "REPORT",
-      headline: "Report Equipment\nProblem",
-      subtitle: "Let us know about broken furniture,\nfaulty lights, or malfunctioning tech.",
-      cta:      "Report problem",
+      eyebrow:  "REPORT & BORROW",
+      headline: "Report & Borrow\nEquipment",
+      subtitle: "Report broken classroom gear or request\ncampus equipment with your Employee ID & PIN.",
+      cta:      "Report or borrow",
       route:    "/report",
       image:    "assets/images/report_issue_full_bleed.png",
       icon:     Icons.assignment_outlined,
-    ),
-    _HomeAction(
-      eyebrow:  "BORROW",
-      headline: "Borrow\nEquipment",
-      subtitle: "Request campus gear for class or events.\nPIN verify, then Property reviews your slip.",
-      cta:      "Borrow equipment",
-      route:    "/borrow",
-      image:    "assets/images/borrow.png",
-      icon:     Icons.handshake_outlined,
     ),
     _HomeAction(
       eyebrow:  "MAINTENANCE",
@@ -162,9 +153,7 @@ class _HomeScreenState extends State<HomeScreen>
                           a.image,
                           key:             ValueKey(_index),
                           fit:             BoxFit.cover,
-                          alignment:       _index == 1
-                              ? Alignment.center
-                              : Alignment.topCenter,
+                          alignment:       Alignment.topCenter,
                           filterQuality:   FilterQuality.high,
                           gaplessPlayback: true,
                         ),

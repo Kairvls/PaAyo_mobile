@@ -603,4 +603,48 @@ class ApiService {
       };
     }
   }
+
+  /// Submits an urgent borrow override request for a blocked borrower.
+  Future<Map<String, dynamic>> submitUrgentBorrowRequest(
+    String urgentPurpose,
+  ) async {
+    try {
+      final response = await dio.post(
+        "$baseUrl/reporter/borrow/urgent-request",
+        data: {"urgent_purpose": urgentPurpose.trim()},
+        options: _reporterOptions(
+          base: Options(validateStatus: (s) => s != null && s < 500),
+        ),
+      );
+      final data = response.data is Map
+          ? Map<String, dynamic>.from(response.data)
+          : <String, dynamic>{};
+      if (response.statusCode == 200 && data["success"] == true) {
+        return data;
+      }
+      data["success"] = false;
+      data["message"] = ApiErrors.failureMessage(
+        data,
+        statusCode: response.statusCode,
+        fallback: "Could not submit your urgent borrow request.",
+      );
+      return data;
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      return {
+        "success": false,
+        "pin_required": data is Map ? data["pin_required"] == true : false,
+        "message": ApiErrors.failureMessage(
+          data,
+          statusCode: e.response?.statusCode,
+          fallback: "Could not submit your urgent borrow request.",
+        ),
+      };
+    } catch (_) {
+      return {
+        "success": false,
+        "message": "Network error. Check your connection and try again.",
+      };
+    }
+  }
 }

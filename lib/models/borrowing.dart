@@ -61,12 +61,14 @@ class BorrowCatalogItem {
 
 class BorrowCautionItem {
   final String name;
+  final String assetTag;
   final int qty;
   final int? days;
   final String daysLabel;
 
   const BorrowCautionItem({
     required this.name,
+    this.assetTag = "",
     required this.qty,
     this.days,
     required this.daysLabel,
@@ -75,6 +77,9 @@ class BorrowCautionItem {
   factory BorrowCautionItem.fromJson(Map<String, dynamic> json) {
     return BorrowCautionItem(
       name: json["name"]?.toString() ?? "Equipment",
+      assetTag: json["asset_tag"]?.toString() ??
+          json["assetTag"]?.toString() ??
+          "",
       qty: int.tryParse(json["qty"]?.toString() ?? "") ?? 1,
       days: int.tryParse(json["days"]?.toString() ?? ""),
       daysLabel: json["days_label"]?.toString() ?? "",
@@ -112,6 +117,106 @@ class BorrowCaution {
       open: int.tryParse(json["open"]?.toString() ?? "") ?? 0,
       overdueItems: list(json["overdue_items"]),
       borrowedItems: list(json["borrowed_items"]),
+    );
+  }
+}
+
+class BorrowPendingOverride {
+  final int overrideId;
+  final String urgentPurpose;
+  final String createdAt;
+
+  const BorrowPendingOverride({
+    required this.overrideId,
+    required this.urgentPurpose,
+    required this.createdAt,
+  });
+
+  factory BorrowPendingOverride.fromJson(Map<String, dynamic> json) {
+    return BorrowPendingOverride(
+      overrideId: int.tryParse(json["override_id"]?.toString() ?? "") ?? 0,
+      urgentPurpose: json["urgent_purpose"]?.toString().trim() ?? "",
+      createdAt: json["created_at"]?.toString().trim() ?? "",
+    );
+  }
+}
+
+class BorrowRejectedOverride {
+  final String reviewRemarks;
+  final String reviewedAt;
+
+  const BorrowRejectedOverride({
+    required this.reviewRemarks,
+    required this.reviewedAt,
+  });
+
+  factory BorrowRejectedOverride.fromJson(Map<String, dynamic> json) {
+    return BorrowRejectedOverride(
+      reviewRemarks: json["review_remarks"]?.toString().trim() ?? "",
+      reviewedAt: json["reviewed_at"]?.toString().trim() ?? "",
+    );
+  }
+}
+
+class BorrowBlockStatus {
+  final bool blocked;
+  final int? blockId;
+  final String reason;
+  final String blockedAt;
+  final bool hasActivePass;
+  final int? passOverrideId;
+  final String? passExpiresAt;
+  final String? passExpiresTime;
+  final int passRemainingMinutes;
+  final int passRemainingSeconds;
+  final BorrowPendingOverride? pendingRequest;
+  final BorrowRejectedOverride? latestRejected;
+
+  const BorrowBlockStatus({
+    this.blocked = false,
+    this.blockId,
+    this.reason = "",
+    this.blockedAt = "",
+    this.hasActivePass = false,
+    this.passOverrideId,
+    this.passExpiresAt,
+    this.passExpiresTime,
+    this.passRemainingMinutes = 0,
+    this.passRemainingSeconds = 0,
+    this.pendingRequest,
+    this.latestRejected,
+  });
+
+  bool get isRestricted => blocked && !hasActivePass;
+
+  factory BorrowBlockStatus.fromJson(Map<String, dynamic>? json) {
+    if (json == null || json["blocked"] != true) {
+      return const BorrowBlockStatus();
+    }
+    return BorrowBlockStatus(
+      blocked: true,
+      blockId: int.tryParse(json["block_id"]?.toString() ?? ""),
+      reason: json["reason"]?.toString().trim() ?? "",
+      blockedAt: json["blocked_at"]?.toString().trim() ?? "",
+      hasActivePass: json["has_active_pass"] == true,
+      passOverrideId: int.tryParse(json["pass_override_id"]?.toString() ?? ""),
+      passExpiresAt: json["pass_expires_at_iso"]?.toString().trim() ??
+          json["pass_expires_at"]?.toString().trim(),
+      passExpiresTime: json["pass_expires_time"]?.toString().trim(),
+      passRemainingMinutes:
+          int.tryParse(json["pass_remaining_minutes"]?.toString() ?? "") ?? 0,
+      passRemainingSeconds:
+          int.tryParse(json["pass_remaining_seconds"]?.toString() ?? "") ?? 0,
+      pendingRequest: json["pending_request"] is Map
+          ? BorrowPendingOverride.fromJson(
+              Map<String, dynamic>.from(json["pending_request"] as Map),
+            )
+          : null,
+      latestRejected: json["latest_rejected"] is Map
+          ? BorrowRejectedOverride.fromJson(
+              Map<String, dynamic>.from(json["latest_rejected"] as Map),
+            )
+          : null,
     );
   }
 }
