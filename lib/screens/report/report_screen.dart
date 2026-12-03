@@ -5643,40 +5643,98 @@ class _ReportSelectionPickerSheetState
                           final item = filtered[index];
                           final itemId = widget.idOf?.call(item) ??
                               (item is Map ? item.values.first : null);
-                          final selected = widget.selectedItem != null &&
+                          final isReportable =
+                              item is! Map || item["reportable"] != false;
+                          final unavailableStatus = item is Map
+                              ? (item["unavailable_status"]?.toString().trim() ??
+                                  "")
+                              : "";
+                          final unavailableReason = item is Map
+                              ? (item["unavailable_reason"]?.toString().trim() ??
+                                  "")
+                              : "";
+                          final selected = isReportable &&
+                              widget.selectedItem != null &&
                               widget.selectedItem == itemId;
-                          final openReportTicket =
-                              widget.openReportTicketOf(item);
+                          final openReportTicket = isReportable
+                              ? widget.openReportTicketOf(item)
+                              : null;
                           final text = widget.label(item);
                           final sub =
                               (widget.subtitle?.call(item) ?? "").trim();
+
+                          final statusPillTone = unavailableStatus.isNotEmpty
+                              ? EquipmentBadgeTone.forInventoryStatus(
+                                  unavailableStatus,
+                                )
+                              : null;
 
                           return ListTile(
                             dense: true,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(10),
                             ),
-                            tileColor: openReportTicket != null && !selected
-                                ? const Color(0xFFFFFBEB)
-                                : null,
+                            tileColor: !isReportable
+                                ? const Color(0xFFF8FAFC)
+                                : openReportTicket != null && !selected
+                                    ? const Color(0xFFFFFBEB)
+                                    : null,
                             selected: selected,
                             selectedTileColor: _blueSoft,
-                            onTap: () => _close(item),
+                            onTap: isReportable ? () => _close(item) : null,
                             onLongPress: widget.onLongPressDetails != null
                                 ? () =>
                                     widget.onLongPressDetails!(item, text)
                                 : null,
-                            title: Text(
-                              text,
-                              style: TextStyle(
-                                fontWeight: selected
-                                    ? FontWeight.w800
-                                    : FontWeight.w600,
-                                fontSize: 14,
-                                color: selected ? _blue : _ink,
-                              ),
+                            title: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    text,
+                                    style: TextStyle(
+                                      fontWeight: selected
+                                          ? FontWeight.w800
+                                          : FontWeight.w600,
+                                      fontSize: 14,
+                                      color: !isReportable
+                                          ? const Color(0xFF94A3B8)
+                                          : selected
+                                              ? _blue
+                                              : _ink,
+                                    ),
+                                  ),
+                                ),
+                                if (!isReportable &&
+                                    unavailableStatus.isNotEmpty &&
+                                    statusPillTone != null) ...[
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: statusPillTone.background,
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: statusPillTone.border,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      unavailableStatus,
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: statusPillTone.foreground,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
-                            subtitle: (sub.isEmpty && openReportTicket == null)
+                            subtitle: (sub.isEmpty &&
+                                    openReportTicket == null &&
+                                    unavailableReason.isEmpty)
                                 ? null
                                 : Column(
                                     crossAxisAlignment:
@@ -5689,6 +5747,17 @@ class _ReportSelectionPickerSheetState
                                             color: Color(0xFF64748B),
                                             fontSize: 12,
                                             fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                      if (!isReportable &&
+                                          unavailableReason.isNotEmpty)
+                                        Text(
+                                          unavailableReason,
+                                          style: TextStyle(
+                                            color: statusPillTone?.foreground ??
+                                                const Color(0xFF64748B),
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600,
                                           ),
                                         ),
                                       if (openReportTicket != null)
