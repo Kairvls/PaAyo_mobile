@@ -1,15 +1,32 @@
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 class HomeScreen extends StatefulWidget {
+  static const reportPage = 0;
+  static const borrowPage = 1;
+  static const maintenancePage = 2;
+
   final int initialPage;
-  const HomeScreen({super.key, this.initialPage = 0});
+  const HomeScreen({super.key, this.initialPage = reportPage});
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
+}
+
+/// Leaves Report / Borrow and lands on the matching landing slide.
+void goToLanding(BuildContext context, {required int page}) {
+  Navigator.of(context).pushAndRemoveUntil(
+    PageRouteBuilder<void>(
+      settings: const RouteSettings(name: "/home"),
+      pageBuilder: (_, _, _) => HomeScreen(initialPage: page),
+      transitionDuration: const Duration(milliseconds: 220),
+      transitionsBuilder: (_, animation, _, child) =>
+          FadeTransition(opacity: animation, child: child),
+    ),
+    (_) => false,
+  );
 }
 
 // ─────────────────────────────────────────────
@@ -40,17 +57,24 @@ class _HomeAction {
 // ─────────────────────────────────────────────
 class _HomeScreenState extends State<HomeScreen>
     with SingleTickerProviderStateMixin {
-  static const _orange = Color(0xFFFBBF24);
-
   static const _actions = [
     _HomeAction(
-      eyebrow:  "REPORT & BORROW",
-      headline: "Report & Borrow\nEquipment",
-      subtitle: "Report broken classroom gear or request\ncampus equipment with your Employee ID & PIN.",
-      cta:      "Report or borrow",
+      eyebrow:  "REPORT EQUIPMENT",
+      headline: "Report Equipment\nProblem",
+      subtitle: "Report broken classroom gear with your\nEmployee ID & PIN.",
+      cta:      "Report problem",
       route:    "/report",
       image:    "assets/images/report_issue_full_bleed.png",
       icon:     Icons.assignment_outlined,
+    ),
+    _HomeAction(
+      eyebrow:  "BORROW EQUIPMENT",
+      headline: "Borrow\nEquipment",
+      subtitle: "Request campus equipment with your\nEmployee ID & PIN.",
+      cta:      "Borrow equipment",
+      route:    "/borrow",
+      image:    "assets/images/borrow_equipment.png",
+      icon:     Icons.handshake_outlined,
     ),
     _HomeAction(
       eyebrow:  "MAINTENANCE",

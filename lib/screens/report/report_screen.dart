@@ -17,19 +17,9 @@ import 'package:image_picker/image_picker.dart';
 import 'package:dio/dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../widgets/coach_tour.dart';
-import '../../widgets/teacher_flow_switcher.dart';
+import '../home/home_screen.dart';
 class ReportScreen extends StatefulWidget {
-  /// When true (and a reporter token exists), skip the PIN gate.
-  final bool startVerified;
-  final String? initialEmployeeId;
-  final String? initialReporterName;
-
-  const ReportScreen({
-    super.key,
-    this.startVerified = false,
-    this.initialEmployeeId,
-    this.initialReporterName,
-  });
+  const ReportScreen({super.key});
 
   @override
   State<ReportScreen> createState() => _ReportScreenState();
@@ -140,6 +130,13 @@ class _ReportScreenState extends State<ReportScreen>
   Timer? _idleTimer;
   bool _idleWatching = false;
   bool _idleWarningActive = false;
+  DateTime? _lastActivityAt;
+
+  /// Same cap as the web reporter (`RisWorkflow::MAX_ITEMS`).
+  static const _maxReportItems = 50;
+
+  /// Employee ID the current draft belongs to (cleared draft on a new ID).
+  String? _draftOwnerId;
   final TextEditingController employeeIdController = TextEditingController();
   final TextEditingController descriptionController = TextEditingController();
 
@@ -147,10 +144,6 @@ class _ReportScreenState extends State<ReportScreen>
   bool reporterVerified = false;
   String reporterName = "";
   final ApiService api = ApiService();
-  /// In-place Report/Borrow selection on the PIN gate (no route swap on swipe).
-  TeacherPinFlow _gateFlow = TeacherPinFlow.report;
-  /// When true, dispose must not logout — session continues on Borrow.
-  bool _handoffReporterSession = false;
 
   final TextEditingController pinController = TextEditingController();
   final TextEditingController forgotIdController = TextEditingController();
@@ -199,6 +192,9 @@ class _ReportScreenState extends State<ReportScreen>
   String? descriptionError;
   String? itemsError;
 
+  /// Shown under Add to report: nothing added yet, or a picked item not added.
+  String? addError;
+
   final employeeKey = GlobalKey();
   final locationKey = GlobalKey();
   final equipmentKey = GlobalKey();
@@ -227,31 +223,28 @@ class _ReportScreenState extends State<ReportScreen>
       if (mounted) setState(() {});
     });
     scrollController.addListener(_onUserActivity);
-    final seedId = (widget.initialEmployeeId ?? "").trim();
-    if (seedId.isNotEmpty) employeeIdController.text = seedId;
-    if ((widget.initialReporterName ?? "").trim().isNotEmpty) {
-      reporterName = widget.initialReporterName!.trim();
-    }
-    if (widget.startVerified && api.hasReporterToken) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        setState(() => reporterVerified = true);
-        _startIdleWatch();
-        final id = employeeIdController.text.trim();
-        if (id.isNotEmpty) _loadAssignedEquipment(id);
-        if (!_tourChecked) {
-          _tourChecked = true;
-          _initTour();
-        }
-      });
-    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _onUserActivity();
+    if (state != AppLifecycleState.resumed) return;
+    // Timers may not run while the app is in the background, so measure the
+    // real time away instead of just restarting the countdown.
+    final last = _lastActivityAt;
+    if (_idleWatching &&
+        !_idleWarningActive &&
+        reporterVerified &&
+        last != null &&
+        DateTime.now().difference(last) >= _idleDuration) {
+      unawaited(_forceIdleClose());
+      return;
     }
+    if (reporterVerified && api.reporterTokenExpired) {
+      _stopIdleWatch();
+      _returnToGate(message: _reverifyMessage);
+      return;
+    }
+    _onUserActivity();
   }
 
   Future<void> _initTour() async {
@@ -644,6 +637,27 @@ class _ReportScreenState extends State<ReportScreen>
   bool get _draftReady =>
       _draftPicked && (_draftIssue.isNotEmpty || _draftDetails.isNotEmpty);
 
+  /// Submit sends only the added list; picking an issue alone isn't enough.
+  bool get _canSubmit => selectedItems.isNotEmpty;
+
+  bool _submitFlowActive = false;
+
+  Future<void> _onSubmitPressed() async {
+    if (_submitFlowActive) return;
+    _submitFlowActive = true;
+    try {
+      if (api.reporterTokenExpired) {
+        _returnToGate(message: _reverifyMessage);
+        return;
+      }
+      if (await validateFormForSubmit()) {
+        await confirmSubmitReport();
+      }
+    } finally {
+      _submitFlowActive = false;
+    }
+  }
+
   /// Faded until ready but still tappable, so the reporter is told what's missing.
   Widget _addToReportButton() {
     final ready = _draftReady;
@@ -656,7 +670,7 @@ class _ReportScreenState extends State<ReportScreen>
             width: double.infinity,
             height: 48,
             child: OutlinedButton.icon(
-              onPressed: addEquipmentItem,
+              onPressed: () => addEquipmentItem(),
               style: OutlinedButton.styleFrom(
                 backgroundColor: const Color(0xFFEEF2FF),
                 foregroundColor: _blue,
@@ -673,7 +687,19 @@ class _ReportScreenState extends State<ReportScreen>
             ),
           ),
         ),
-        if (!ready) ...[
+        if (addError != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            addError!,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: Color(0xFFEF4444),
+              height: 1.4,
+            ),
+          ),
+        ] else if (!ready) ...[
           const SizedBox(height: 8),
           Text(
             _draftPicked
@@ -981,19 +1007,6 @@ class _ReportScreenState extends State<ReportScreen>
               ),
             ),
 
-            if (itemsError != null && selectedItems.isEmpty) ...[
-              const SizedBox(height: 10),
-              Text(
-                itemsError!,
-                style: const TextStyle(
-                  color: Color(0xFFEF4444),
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  height: 1.45,
-                ),
-              ),
-            ],
-
             const SizedBox(height: 18),
 
             // ── Suggested issues ──
@@ -1150,17 +1163,15 @@ class _ReportScreenState extends State<ReportScreen>
                 style: FilledButton.styleFrom(
                   backgroundColor: _blue,
                   foregroundColor: Colors.white,
+                  disabledBackgroundColor: const Color(0xFFCBD5E1),
+                  disabledForegroundColor: Colors.white,
                   elevation: 0,
                   shadowColor: _blue.withValues(alpha: 0.18),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(999),
                   ),
                 ),
-                onPressed: () async {
-                  if (await validateFormForSubmit()) {
-                    await confirmSubmitReport();
-                  }
-                },
+                onPressed: _canSubmit ? _onSubmitPressed : null,
                 icon: const Icon(Icons.send_rounded, size: 18),
                 label: Text(
                   selectedItems.isEmpty
@@ -1173,6 +1184,16 @@ class _ReportScreenState extends State<ReportScreen>
                 ),
               ),
             ),
+            if (!_canSubmit) ...[
+              const SizedBox(height: 8),
+              const Center(
+                child: Text(
+                  "Add at least one equipment to submit.",
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                ),
+              ),
+            ],
             const SizedBox(height: 8),
             Center(
               child: TextButton(
@@ -1200,10 +1221,7 @@ class _ReportScreenState extends State<ReportScreen>
     WidgetsBinding.instance.removeObserver(this);
     _stopIdleWatch();
     scrollController.removeListener(_onUserActivity);
-    // Keep token when handing off to Borrow after PIN verify.
-    if (!_handoffReporterSession) {
-      unawaited(api.logoutReporter());
-    }
+    unawaited(api.logoutReporter());
     employeeIdController.dispose();
     pinController.dispose();
     forgotIdController.dispose();
@@ -1238,6 +1256,7 @@ class _ReportScreenState extends State<ReportScreen>
   void _resetIdleTimer() {
     _idleTimer?.cancel();
     if (!_idleWatching || _idleWarningActive) return;
+    _lastActivityAt = DateTime.now();
     _idleTimer = Timer(_idleDuration, () {
       unawaited(_runIdleWarningFlow());
     });
@@ -1406,18 +1425,20 @@ class _ReportScreenState extends State<ReportScreen>
     );
   }
 
-  Future<void> addEquipmentItem() async {
+  /// Adds the equipment being filled in. Returns true when it was added.
+  Future<bool> addEquipmentItem() async {
     setState(() {
       equipmentError = null;
       issueError = null;
       descriptionError = null;
       itemsError = null;
+      addError = null;
     });
 
     if (selectedRoomId == null) {
       setState(() => locationError = "Please select a room.");
       scrollToField(locationKey);
-      return;
+      return false;
     }
 
     // Validate equipment first so issue errors don't show before a selection.
@@ -1429,19 +1450,29 @@ class _ReportScreenState extends State<ReportScreen>
         descriptionError = null;
       });
       scrollToField(equipmentKey);
-      return;
+      return false;
     }
 
     final exists = selectedItems.any((item) => item.id == selectedEquipmentId);
     if (exists) {
       setState(() => equipmentError = "That equipment is already added.");
       scrollToField(equipmentKey);
-      return;
+      return false;
+    }
+
+    if (selectedItems.length >= _maxReportItems) {
+      setState(
+        () => itemsError =
+            "A report can have up to $_maxReportItems equipment. "
+            "Submit this one, then start another.",
+      );
+      scrollToField(itemsKey);
+      return false;
     }
 
     if (_draftIssue.isEmpty && _draftDetails.isEmpty) {
       _showMissingIssueError();
-      return;
+      return false;
     }
 
     final equipmentId = selectedEquipmentId!;
@@ -1449,12 +1480,12 @@ class _ReportScreenState extends State<ReportScreen>
     var checkAnswers = <Map<String, dynamic>>[];
 
     if (issue.isNotEmpty) {
-      if (_addingItem) return;
+      if (_addingItem) return false;
       _addingItem = true;
       try {
         FocusManager.instance.primaryFocus?.unfocus();
         final checks = await api.getIssueChecks(equipmentId, issue);
-        if (!mounted) return;
+        if (!mounted) return false;
         if (checks.isNotEmpty) {
           final outcome = await _showQuickChecks(
             equipmentId: equipmentId,
@@ -1463,11 +1494,11 @@ class _ReportScreenState extends State<ReportScreen>
             issue: issue,
             checks: checks,
           );
-          if (!mounted) return;
-          if (outcome.status == _QuickCheckStatus.cancelled) return;
+          if (!mounted) return false;
+          if (outcome.status == _QuickCheckStatus.cancelled) return false;
           if (outcome.status == _QuickCheckStatus.fixed) {
             _clearListedDraft();
-            return;
+            return false;
           }
           checkAnswers = outcome.answers;
         }
@@ -1475,7 +1506,7 @@ class _ReportScreenState extends State<ReportScreen>
         _addingItem = false;
       }
       // The picker may have changed while the checks were open.
-      if (selectedEquipmentId != equipmentId) return;
+      if (selectedEquipmentId != equipmentId) return false;
     }
 
     final cappedIssue = issue.length > InputLimits.issue
@@ -1514,6 +1545,7 @@ class _ReportScreenState extends State<ReportScreen>
           ),
         );
     }
+    return true;
   }
 
   void _clearListedDraft() {
@@ -1526,6 +1558,7 @@ class _ReportScreenState extends State<ReportScreen>
       suggestedIssues.clear();
       descriptionController.clear();
       showDetails = false;
+      addError = null;
     });
   }
 
@@ -1748,23 +1781,28 @@ class _ReportScreenState extends State<ReportScreen>
         showPin = false;
       });
 
-      // Swipe may have selected Borrow — hand off without laggy mid-swipe swaps.
-      if (_gateFlow == TeacherPinFlow.borrow) {
-        if (!mounted) return;
-        _handoffReporterSession = true;
-        await Navigator.of(context).pushReplacementNamed(
-          "/borrow",
-          arguments: {"startForm": true},
-        );
-        return;
-      }
-
+      final previousOwner = _draftOwnerId;
+      final ownerChanged = previousOwner != null &&
+          previousOwner.toUpperCase() != verifiedId.toUpperCase();
+      _draftOwnerId = verifiedId;
       setState(() {
         reporterVerified = true;
         reporterName = reporter["reporter_full_name"]?.toString().trim() ?? "";
         assignedEquipment = [];
         collapsedHeldSetIds.clear();
+        // A kept draft belongs to the previous reporter only.
+        if (ownerChanged) _clearReportDraftFields();
       });
+      if (ownerChanged) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              "Different employee ID — the previous report list was cleared.",
+            ),
+          ),
+        );
+      }
       _startIdleWatch();
       _loadAssignedEquipment(verifiedId);
       if (!_tourChecked) {
@@ -1968,13 +2006,16 @@ class _ReportScreenState extends State<ReportScreen>
     _closeToPhase1();
   }
 
-  /// Leave the report form and return to PIN verify (phase 1), not home.
-  /// Clears employee ID and all in-progress report work.
+  /// Leave the report form and go back to the Report landing slide.
   void _closeToPhase1() {
+    unawaited(api.logoutReporter());
+    _leaveToLanding();
+  }
+
+  void _leaveToLanding() {
     FocusManager.instance.primaryFocus?.unfocus();
     _stopIdleWatch();
-    unawaited(api.logoutReporter());
-    _returnToGate(clearId: true, clearDraft: true);
+    goToLanding(context, page: HomeScreen.reportPage);
   }
 
   void _clearReportDraftFields() {
@@ -1997,6 +2038,7 @@ class _ReportScreenState extends State<ReportScreen>
     issueError = null;
     descriptionError = null;
     itemsError = null;
+    addError = null;
   }
 
   /// Back to step 1. Pass [clearDraft] when leaving so a later login starts fresh.
@@ -2028,6 +2070,10 @@ class _ReportScreenState extends State<ReportScreen>
     if (!mounted ||
         !reporterVerified ||
         employeeIdController.text.trim() != employeeId) {
+      return;
+    }
+    if (result.pinRequired) {
+      _returnToGate(message: _reverifyMessage);
       return;
     }
     setState(() {
@@ -2125,7 +2171,8 @@ class _ReportScreenState extends State<ReportScreen>
 
   Future<void> loadEquipment(int roomId) async {
     final data = await api.getEquipment(roomId);
-    if (!mounted) return;
+    // A newer room pick (or QR / held pick) may have replaced this one.
+    if (!mounted || selectedRoomId != roomId) return;
     setState(() {
       equipment = data;
       selectedEquipmentLabel = null;
@@ -3123,7 +3170,14 @@ class _ReportScreenState extends State<ReportScreen>
   Future<({String? error, String? name})> _applyScannedEquipment(
     String code,
   ) async {
+    // Without a live token the server can't tell "your held unit" apart.
+    if (api.reporterTokenExpired) {
+      return (error: _reverifyMessage, name: null);
+    }
     final res = await api.getReportEquipmentByQr(code);
+    if (res["pin_required"] == true) {
+      return (error: _reverifyMessage, name: null);
+    }
     if (res["success"] != true) {
       final msg = res["message"]?.toString().trim();
       return (
@@ -3260,7 +3314,7 @@ class _ReportScreenState extends State<ReportScreen>
 
   Future<void> loadSuggestedIssues(int equipmentId) async {
     final data = await api.getSuggestedIssues(equipmentId);
-    if (!mounted) return;
+    if (!mounted || selectedEquipmentId != equipmentId) return;
     setState(() {
       suggestedIssues = data;
       selectedSuggestedIssueId = null;
@@ -3546,8 +3600,25 @@ class _ReportScreenState extends State<ReportScreen>
     return "Send this maintenance report now?";
   }
 
+  /// Same id for retries of the same item list, so a retry after a lost reply
+  /// replays the first result instead of filing a second ticket.
+  String? _submissionId;
+  String? _submissionSignature;
+
+  String _submissionIdFor(List<_ReportEquipmentItem> items) {
+    final signature = items
+        .map((e) => "${e.id}|${e.issue}|${e.problemDetails}|${e.photo?.path}")
+        .join(";");
+    if (_submissionId == null || _submissionSignature != signature) {
+      _submissionId = ApiErrors.newSubmissionId();
+      _submissionSignature = signature;
+    }
+    return _submissionId!;
+  }
+
   Future<void> confirmSubmitReport() async {
     var needsReverify = false;
+    var succeeded = false;
     final submitted = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
@@ -3556,14 +3627,32 @@ class _ReportScreenState extends State<ReportScreen>
         var phase = "confirm";
         String errorTitle = "Submission failed";
         String errorMessage = "Failed to submit report.";
+        var canRetry = false;
         String successMessage = "Your maintenance report was sent successfully.";
+        String successTicket = "";
+        String successLevel = "";
+        List<String> successReasons = const [];
         var isSending = false;
 
-        return StatefulBuilder(
+        // Back must not close the dialog mid-request (the report may still be
+        // saved); after success it counts as Done.
+        return PopScope(
+          canPop: false,
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) return;
+            if (phase == "confirm" || phase == "error") {
+              Navigator.of(dialogContext).pop(false);
+            } else if (phase == "success") {
+              Navigator.of(dialogContext).pop(true);
+            }
+          },
+          child: StatefulBuilder(
           builder: (context, setDialogState) {
             Future<void> sendReport() async {
               if (isSending) return;
               isSending = true;
+              errorTitle = "Submission failed";
+              canRetry = false;
               setDialogState(() => phase = "submitting");
 
               try {
@@ -3571,6 +3660,7 @@ class _ReportScreenState extends State<ReportScreen>
                 final totalItems = items.length;
 
                 final response = await api.submitReport(
+                  submissionId: _submissionIdFor(items),
                   employeeId: employeeIdController.text.trim(),
                   roomId: items.first.roomId,
                   equipmentIds: items.map((e) => e.id).toList(),
@@ -3608,10 +3698,14 @@ class _ReportScreenState extends State<ReportScreen>
                     statusCode: response.statusCode,
                     fallback: errorMessage,
                   );
+                  canRetry = response.statusCode == 409 ||
+                      (response.statusCode ?? 0) >= 500;
                   isSending = false;
                   setDialogState(() => phase = "error");
                   return;
                 }
+
+                succeeded = true;
 
                 final body = Map<String, dynamic>.from(data);
                 final serverMessage = ApiErrors.messageFrom(body);
@@ -3622,17 +3716,36 @@ class _ReportScreenState extends State<ReportScreen>
                       "Your report with $totalItems equipment items was sent successfully.";
                 }
 
-                final level = body["severity"]?.toString().trim() ?? "";
-                final reason = body["severity_reason"]?.toString().trim() ?? "";
-                if (level.isNotEmpty) {
-                  successMessage += "\n\nPriority: $level."
-                      "${reason.isEmpty ? "" : " $reason"}";
+                successTicket = body["ticket_code"]?.toString().trim() ?? "";
+                if (successTicket.isEmpty) {
+                  successTicket = RegExp(r'RPT-[\w-]+')
+                          .firstMatch(successMessage)
+                          ?.group(0) ??
+                      "";
+                }
+                // The ticket gets its own chip, so drop the
+                // "Report RPT-… submitted successfully." lead sentence.
+                successMessage = successMessage
+                    .replaceFirst(
+                      RegExp(
+                        r'^Report\s+\S+\s+submitted successfully\.?\s*',
+                        caseSensitive: false,
+                      ),
+                      "",
+                    )
+                    .trim();
+                if (successMessage.isNotEmpty) {
+                  successMessage = successMessage[0].toUpperCase() +
+                      successMessage.substring(1);
                 }
 
-                successMessage +=
-                    "\n\nA confirmation was emailed to the address on file for this employee ID. "
-                    "If that wasn't you, tell Maintenance right away so they can reset your PIN. "
-                    "You'll also get an email when the status changes.";
+                successLevel = body["severity"]?.toString().trim() ?? "";
+                final reason = body["severity_reason"]?.toString().trim() ?? "";
+                successReasons = reason
+                    .split(RegExp(r'(?<=[.!])\s+(?=[A-Z])'))
+                    .map((s) => s.trim())
+                    .where((s) => s.isNotEmpty)
+                    .toList();
 
                 setDialogState(() => phase = "success");
               } catch (e) {
@@ -3661,8 +3774,13 @@ class _ReportScreenState extends State<ReportScreen>
                       errorMessage = ApiErrors.sanitize(trimmed) ??
                           (trimmed.isEmpty ? errorMessage : trimmed);
                     }
+                  } else if (e.response == null) {
+                    errorTitle = "No connection";
+                    errorMessage = ApiErrors.noConnection;
+                    canRetry = true;
                   } else {
-                    errorMessage = e.message ?? errorMessage;
+                    errorMessage = ApiErrors.sanitize(e.message) ?? errorMessage;
+                    canRetry = true;
                   }
                 }
 
@@ -3717,45 +3835,21 @@ class _ReportScreenState extends State<ReportScreen>
                   borderRadius: BorderRadius.circular(_radius),
                 ),
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(22, 26, 22, 18),
+                  padding: const EdgeInsets.fromLTRB(20, 24, 20, 18),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Container(
-                        width: 52,
-                        height: 52,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFFECFDF5),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          Icons.check_rounded,
-                          color: Color(0xFF059669),
-                          size: 26,
+                      Flexible(
+                        child: SingleChildScrollView(
+                          child: _SubmittedReportSummary(
+                            ticket: successTicket,
+                            message: successMessage,
+                            level: successLevel,
+                            reasons: successReasons,
+                          ),
                         ),
                       ),
-                      const SizedBox(height: 16),
-                      const Text(
-                        "Report submitted",
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
-                          color: _ink,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        successMessage,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                          color: _muted,
-                          height: 1.35,
-                        ),
-                      ),
-                      const SizedBox(height: 22),
+                      const SizedBox(height: 18),
                       SizedBox(
                         width: double.infinity,
                         height: 46,
@@ -3833,28 +3927,73 @@ class _ReportScreenState extends State<ReportScreen>
                         ),
                       ),
                       const SizedBox(height: 22),
-                      SizedBox(
-                        width: double.infinity,
-                        height: 46,
-                        child: FilledButton(
-                          onPressed: () =>
-                              Navigator.of(dialogContext).pop(false),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: _blue,
-                            foregroundColor: Colors.white,
-                            elevation: 0,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(_radius),
+                      if (canRetry && !needsReverify) ...[
+                        SizedBox(
+                          width: double.infinity,
+                          height: 46,
+                          child: FilledButton(
+                            onPressed: sendReport,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: _blue,
+                              foregroundColor: Colors.white,
+                              elevation: 0,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(_radius),
+                              ),
                             ),
-                          ),
-                          child: const Text(
-                            "OK",
-                            style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 14.5,
+                            child: const Text(
+                              "Try again",
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 14.5,
+                              ),
                             ),
                           ),
                         ),
+                        const SizedBox(height: 8),
+                      ],
+                      SizedBox(
+                        width: double.infinity,
+                        height: 46,
+                        child: canRetry && !needsReverify
+                            ? OutlinedButton(
+                                onPressed: () =>
+                                    Navigator.of(dialogContext).pop(false),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: _ink,
+                                  side: const BorderSide(
+                                    color: Color(0xFFE2E8F0),
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius:
+                                        BorderRadius.circular(_radius),
+                                  ),
+                                ),
+                                child: const Text(
+                                  "Close",
+                                  style: TextStyle(fontWeight: FontWeight.w700),
+                                ),
+                              )
+                            : FilledButton(
+                                onPressed: () =>
+                                    Navigator.of(dialogContext).pop(false),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: _blue,
+                                  foregroundColor: Colors.white,
+                                  elevation: 0,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius:
+                                        BorderRadius.circular(_radius),
+                                  ),
+                                ),
+                                child: const Text(
+                                  "OK",
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 14.5,
+                                  ),
+                                ),
+                              ),
                       ),
                     ],
                   ),
@@ -3955,15 +4094,17 @@ class _ReportScreenState extends State<ReportScreen>
               ),
             );
           },
+          ),
         );
       },
     );
 
     if (!mounted) return;
-    if (submitted == true) {
+    if (submitted == true || succeeded) {
+      _submissionId = null;
       // Like the web, verification ends after each submitted report.
       unawaited(api.logoutReporter());
-      resetForm();
+      _leaveToLanding();
     } else if (needsReverify) {
       _returnToGate(message: _reverifyMessage);
     }
@@ -3983,6 +4124,7 @@ class _ReportScreenState extends State<ReportScreen>
       issueError = null;
       descriptionError = null;
       itemsError = null;
+      addError = null;
     });
 
     if (selectedItems.isEmpty && selectedRoomId == null) {
@@ -3992,14 +4134,16 @@ class _ReportScreenState extends State<ReportScreen>
     }
 
     if (selectedItems.isEmpty) {
-      itemsError =
-          "Add at least one equipment with a suggested issue or additional details.";
-      firstErrorKey ??= itemsKey;
+      addError = "Tap Add to report to add the equipment first.";
+      firstErrorKey ??= addKey;
       hasError = true;
-    } else if (_draftDetails.isNotEmpty) {
-      descriptionError =
-          "You wrote details but didn't add that equipment yet. Tap Add to include it, or clear the details.";
-      firstErrorKey ??= descriptionKey;
+    } else if (_draftReady) {
+      final name = _equipmentNameOf(selectedEquipmentDetails) ??
+          selectedEquipmentLabel ??
+          "this equipment";
+      addError = "You picked $name but didn't add it. "
+          "Tap Add to report to include it, or clear the selection.";
+      firstErrorKey ??= addKey;
       hasError = true;
     }
 
@@ -4427,15 +4571,7 @@ class _ReportScreenState extends State<ReportScreen>
 
   /// Step 1 of 2: employee ID + PIN (or the forgot-PIN form).
   Widget _buildGate(double topInset) {
-    return TeacherFlowGateShell(
-      current: _gateFlow,
-      enabled: !isVerifyingPin && !isSendingForgot,
-      blue: _blue,
-      ink: _ink,
-      muted: _muted,
-      border: _border,
-      onFlowChanged: (flow) => setState(() => _gateFlow = flow),
-      child: SingleChildScrollView(
+    return SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(20, topInset + 16, 20, 24),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -4451,7 +4587,7 @@ class _ReportScreenState extends State<ReportScreen>
                   ),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(12),
-                    onTap: () => Navigator.maybePop(context),
+                    onTap: _leaveToLanding,
                     child: const SizedBox(
                       width: 36,
                       height: 36,
@@ -4466,32 +4602,14 @@ class _ReportScreenState extends State<ReportScreen>
               ],
             ),
             const SizedBox(height: 12),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 220),
-              switchInCurve: Curves.easeOutCubic,
-              switchOutCurve: Curves.easeInCubic,
-              transitionBuilder: (child, animation) {
-                return FadeTransition(
-                  opacity: animation,
-                  child: SlideTransition(
-                    position: Tween<Offset>(
-                      begin: const Offset(0.04, 0),
-                      end: Offset.zero,
-                    ).animate(animation),
-                    child: child,
-                  ),
-                );
-              },
-              child: Text(
-                TeacherFlowGateShell.titleFor(_gateFlow),
-                key: ValueKey(_gateFlow),
-                style: const TextStyle(
-                  fontSize: 26,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.5,
-                  height: 1.15,
-                  color: _ink,
-                ),
+            const Text(
+              "Report equipment",
+              style: TextStyle(
+                fontSize: 26,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.5,
+                height: 1.15,
+                color: _ink,
               ),
             ),
             const SizedBox(height: 22),
@@ -4541,7 +4659,6 @@ class _ReportScreenState extends State<ReportScreen>
             if (showForgotPin) ..._forgotPinFields() else ..._verifyFields(),
           ],
         ),
-      ),
     );
   }
 
@@ -5817,6 +5934,236 @@ class _ReportSelectionPickerSheetState
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Success dialog body: ticket chip, summary, priority card, email notice.
+class _SubmittedReportSummary extends StatelessWidget {
+  final String ticket;
+  final String message;
+  final String level;
+  final List<String> reasons;
+
+  const _SubmittedReportSummary({
+    required this.ticket,
+    required this.message,
+    required this.level,
+    required this.reasons,
+  });
+
+  static const _ink = Color(0xFF1A1A2E);
+  static const _muted = Color(0xFF6B7280);
+  static const _blue = Color(0xFF0025CC);
+  static const _border = Color(0xFFE2E8F0);
+
+  @override
+  Widget build(BuildContext context) {
+    final levelColor = ReportPriorities.color(level);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 52,
+          height: 52,
+          decoration: const BoxDecoration(
+            color: Color(0xFFECFDF5),
+            shape: BoxShape.circle,
+          ),
+          child: const Icon(
+            Icons.check_rounded,
+            color: Color(0xFF059669),
+            size: 26,
+          ),
+        ),
+        const SizedBox(height: 14),
+        const Text(
+          "Report submitted",
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.w800,
+            color: _ink,
+          ),
+        ),
+        if (ticket.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF3F6FF),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: const Color(0xFFC7D2FE)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.confirmation_number_outlined,
+                  size: 15,
+                  color: _blue,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  ticket,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.3,
+                    color: _blue,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (message.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w500,
+              color: _muted,
+              height: 1.4,
+            ),
+          ),
+        ],
+        if (level.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: _border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Text(
+                      "Priority",
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: _ink,
+                      ),
+                    ),
+                    const Spacer(),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: ReportPriorities.softBackground(level),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        level,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: levelColor,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (reasons.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  for (final reason in reasons)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            width: 5,
+                            height: 5,
+                            margin: const EdgeInsets.only(top: 7, right: 8),
+                            decoration: BoxDecoration(
+                              color: levelColor,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          Expanded(
+                            child: Text(
+                              reason,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                                color: Color(0xFF475569),
+                                height: 1.4,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(12, 12, 14, 12),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF3F6FF),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: const Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.mail_outline_rounded, size: 18, color: _blue),
+              SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      "Confirmation emailed",
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: _ink,
+                      ),
+                    ),
+                    SizedBox(height: 3),
+                    Text(
+                      "Sent to the address on file for this employee ID. "
+                      "You'll also get an email when the status changes.",
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        color: Color(0xFF475569),
+                        height: 1.4,
+                      ),
+                    ),
+                    SizedBox(height: 6),
+                    Text(
+                      "Not you? Tell Maintenance right away so they can "
+                      "reset your PIN.",
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFFB45309),
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

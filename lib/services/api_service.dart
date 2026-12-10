@@ -34,8 +34,17 @@ class ApiService {
   /// Static so Report ↔ Borrow handoff keeps the same session across screens
   /// (each screen constructs its own [ApiService] instance).
   static String? _reporterToken;
+  static DateTime? _reporterTokenExpiresAt;
 
   bool get hasReporterToken => _reporterToken != null;
+
+  /// True once the server-issued verification lifetime (`expires_in`) is up.
+  bool get reporterTokenExpired {
+    final expires = _reporterTokenExpiresAt;
+    return _reporterToken != null &&
+        expires != null &&
+        DateTime.now().isAfter(expires);
+  }
 
   Options _reporterOptions({Options? base}) {
     final options = base ?? Options();
@@ -47,7 +56,10 @@ class ApiService {
     );
   }
 
-  void clearReporterToken() => _reporterToken = null;
+  void clearReporterToken() {
+    _reporterToken = null;
+    _reporterTokenExpiresAt = null;
+  }
 
   /// Phase 1 of reporting: employee ID + 6-digit PIN.
   /// Returns the server body (`success`, `reporter`, or `code` + `message`);
@@ -68,6 +80,11 @@ class ApiService {
 
       if (response.statusCode == 200 && data["success"] == true) {
         _reporterToken = data["token"]?.toString();
+        final seconds = int.tryParse(data["expires_in"]?.toString() ?? "");
+        // Small margin so we re-verify before the server rejects the token.
+        _reporterTokenExpiresAt = seconds != null && seconds > 0
+            ? DateTime.now().add(Duration(seconds: seconds - 30))
+            : null;
         return data;
       }
 
@@ -205,6 +222,7 @@ class ApiService {
         List<Map<String, dynamic>> equipment,
         int? defaultRoomId,
         String? defaultRoomName,
+        bool pinRequired,
       })> getAssignedEquipment(
     String employeeId,
   ) async {
@@ -212,6 +230,7 @@ class ApiService {
       equipment: <Map<String, dynamic>>[],
       defaultRoomId: null,
       defaultRoomName: null,
+      pinRequired: false,
     );
 
     try {
@@ -222,6 +241,14 @@ class ApiService {
         ),
       );
       final data = response.data;
+      if (data is Map && data["pin_required"] == true) {
+        return (
+          equipment: <Map<String, dynamic>>[],
+          defaultRoomId: null,
+          defaultRoomName: null,
+          pinRequired: true,
+        );
+      }
       if (response.statusCode != 200) return empty;
 
       // New shape: { equipment, default_room_id, default_room_name }
@@ -240,6 +267,7 @@ class ApiService {
             final name = data["default_room_name"]?.toString().trim();
             return (name == null || name.isEmpty) ? null : name;
           }(),
+          pinRequired: false,
         );
       }
 
@@ -252,6 +280,7 @@ class ApiService {
               .toList(),
           defaultRoomId: null,
           defaultRoomName: null,
+          pinRequired: false,
         );
       }
     } catch (_) {}
@@ -348,9 +377,13 @@ class ApiService {
     String? description,
     Map<int, File> equipmentPhotos = const {},
     List<File?> manualEquipmentPhotos = const [],
+    String? submissionId,
   }) async {
     final formData = FormData();
 
+    if (submissionId != null) {
+      formData.fields.add(MapEntry("submission_id", submissionId));
+    }
     formData.fields.add(MapEntry("employee_id", employeeId));
     formData.fields.add(MapEntry("room_id", roomId.toString()));
     if (description != null && description.trim().isNotEmpty) {
@@ -552,11 +585,13 @@ class ApiService {
     required List<Map<String, dynamic>> items,
     String? eventName,
     String? eventType,
+    String? submissionId,
   }) async {
     try {
       final response = await dio.post(
         "$baseUrl/reporter/borrow",
         data: {
+          "submission_id": ?submissionId,
           "borrowing_date": borrowDateIso,
           "borrowing_expected_return_date": returnDateIso,
           "borrowing_event_location": location.trim(),
@@ -568,7 +603,11 @@ class ApiService {
           "items": items,
         },
         options: _reporterOptions(
-          base: Options(validateStatus: (s) => s != null && s < 500),
+          base: Options(
+            sendTimeout: const Duration(seconds: 45),
+            receiveTimeout: const Duration(seconds: 45),
+            validateStatus: (s) => s != null && s < 500,
+          ),
         ),
       );
       final data = response.data is Map
@@ -587,6 +626,13 @@ class ApiService {
       return data;
     } on DioException catch (e) {
       final data = e.response?.data;
+      if (e.response == null) {
+        return {
+          "success": false,
+          "network_error": true,
+          "message": ApiErrors.noConnection,
+        };
+      }
       return {
         "success": false,
         "pin_required": data is Map ? data["pin_required"] == true : false,
@@ -599,7 +645,8 @@ class ApiService {
     } catch (_) {
       return {
         "success": false,
-        "message": "Network error. Check your connection and try again.",
+        "network_error": true,
+        "message": ApiErrors.noConnection,
       };
     }
   }

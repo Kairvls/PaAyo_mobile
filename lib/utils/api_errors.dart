@@ -1,3 +1,5 @@
+import 'dart:math';
+
 /// Shared helpers for Laravel-style JSON error payloads.
 class ApiErrors {
   ApiErrors._();
@@ -41,6 +43,19 @@ class ApiErrors {
       }
     }
     return null;
+  }
+
+  /// No reply from the server (offline, DNS, timeout). Submissions keep the
+  /// user's work, so the copy says so.
+  static const noConnection =
+      "No connection. Your list is kept, try again.";
+
+  /// Random id per submit attempt; the server replays the first result for
+  /// the same id, so retries after a lost reply can't double-submit.
+  static String newSubmissionId() {
+    final rand = Random.secure();
+    final bytes = List<int>.generate(16, (_) => rand.nextInt(256));
+    return bytes.map((b) => b.toRadixString(16).padLeft(2, "0")).join();
   }
 
   /// Normalize a Dio/Map response into a user-facing failure string.

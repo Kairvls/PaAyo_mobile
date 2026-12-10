@@ -7,20 +7,17 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../../models/borrowing.dart';
-import '../../widgets/teacher_flow_switcher.dart';
 import '../../services/api_service.dart';
 import '../../utils/api_errors.dart';
 import '../../utils/date_formatters.dart';
 import '../../utils/input_limits.dart';
+import '../home/home_screen.dart';
 import '../qr/qr_scanner_screen.dart';
 
 /// Public landing borrow flow (web teacher-borrow parity):
 /// PIN → request form (catalog, schedule 9–5, location, purpose) → success / status.
 class BorrowScreen extends StatefulWidget {
-  /// When true (and a reporter token exists), skip PIN and load the form.
-  final bool startInForm;
-
-  const BorrowScreen({super.key, this.startInForm = false});
+  const BorrowScreen({super.key});
 
   @override
   State<BorrowScreen> createState() => _BorrowScreenState();
@@ -79,10 +76,6 @@ class _BorrowScreenState extends State<BorrowScreen>
   _BorrowPhase _phase = _BorrowPhase.pin;
   bool _busy = false;
   String? _error;
-  /// In-place Report/Borrow selection on the PIN gate (no route swap on swipe).
-  TeacherPinFlow _gateFlow = TeacherPinFlow.borrow;
-  /// When true, dispose must not clear token — session continues on Report.
-  bool _handoffReporterSession = false;
 
   bool showPin = false;
   bool showForgotPin = false;
@@ -142,11 +135,6 @@ class _BorrowScreenState extends State<BorrowScreen>
       if (mounted) setState(() {});
     });
     _catalogScroll.addListener(() => _syncCatalogScrollHint());
-    if (widget.startInForm && _api.hasReporterToken) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _loadBootstrap(afterPin: true);
-      });
-    }
   }
 
   void _syncCatalogScrollHint([ScrollMetrics? metrics]) {
@@ -224,10 +212,7 @@ class _BorrowScreenState extends State<BorrowScreen>
     _urgentPurpose.dispose();
     _pinFocus.dispose();
     _pinShake.dispose();
-    // Keep token when handing off to Report after PIN verify.
-    if (!_handoffReporterSession) {
-      _api.clearReporterToken();
-    }
+    _api.clearReporterToken();
     super.dispose();
   }
 
@@ -276,26 +261,13 @@ class _BorrowScreenState extends State<BorrowScreen>
         showPin = false;
       });
 
-      // Swipe may have selected Report — hand off after verify only.
-      if (_gateFlow == TeacherPinFlow.report) {
-        if (!mounted) return;
-        final name = _borrower?.name ??
-            (result["reporter"] is Map
-                ? (result["reporter"]["reporter_full_name"]?.toString() ?? "")
-                : "");
-        _handoffReporterSession = true;
-        await Navigator.of(context).pushReplacementNamed(
-          "/report",
-          arguments: {
-            "startVerified": true,
-            "employeeId": _employeeId.text.trim(),
-            "reporterName": name,
-          },
-        );
-        return;
-      }
-
       await _loadBootstrap(afterPin: true);
+      if (mounted &&
+          _pendingStatusAfterPin &&
+          _phase != _BorrowPhase.pin) {
+        _pendingStatusAfterPin = false;
+        await _loadStatus();
+      }
       return;
     }
 
@@ -384,14 +356,25 @@ class _BorrowScreenState extends State<BorrowScreen>
     }
 
     if (data["success"] != true) {
+      final message = ApiErrors.failureMessage(
+        data,
+        fallback: "Could not load borrowable equipment.",
+      );
+      // Refresh from the blocked screen ("Check approval status"): the gate
+      // message isn't visible there.
+      if (!afterPin && _phase != _BorrowPhase.pin) {
+        setState(() {
+          _busy = false;
+          isVerifyingPin = false;
+        });
+        _notify(message);
+        return;
+      }
       setState(() {
         _busy = false;
         isVerifyingPin = false;
         if (afterPin) _phase = _BorrowPhase.pin;
-        gateMessage = ApiErrors.failureMessage(
-          data,
-          fallback: "Could not load borrowable equipment.",
-        );
+        gateMessage = message;
         gateMessageTone = _GateTone.error;
       });
       return;
@@ -404,11 +387,17 @@ class _BorrowScreenState extends State<BorrowScreen>
             .toList()
         : <BorrowCatalogItem>[];
 
-    final now = DateTime.now();
-    var claim = TimeOfDay(hour: now.hour, minute: now.minute >= 30 ? 30 : 0);
-    if (claim.hour < 9) claim = const TimeOfDay(hour: 9, minute: 0);
-    if (claim.hour > 17 || (claim.hour == 17 && claim.minute > 0)) {
-      claim = const TimeOfDay(hour: 17, minute: 0);
+    final claimAt = _earliestClaimAt();
+
+    // Drop cart lines that are gone or no longer available after re-verify.
+    final freshById = {for (final e in equipment) e.id: e};
+    final removedNames = <String>[];
+    for (final id in _cart.keys.toList()) {
+      final fresh = freshById[id];
+      if (fresh == null || fresh.available <= 0) {
+        removedNames.add(_cartItemName(id));
+        _cart.remove(id);
+      }
     }
 
     final blockStatus = BorrowBlockStatus.fromJson(
@@ -443,15 +432,57 @@ class _BorrowScreenState extends State<BorrowScreen>
           !equipment.any((e) => e.room == _roomFilter)) {
         _roomFilter = "";
       }
-      // Web teacher-borrow defaults: claim today (clamped office time),
-      // return tomorrow at 5:00 PM.
-      _claimDate = DateTime(now.year, now.month, now.day);
-      _claimTime = claim;
-      _returnDate = _claimDate.add(const Duration(days: 1));
-      _returnTime = const TimeOfDay(hour: 17, minute: 0);
+      // First load: claim at the next open slot, return the following day at
+      // 5:00 PM. On re-verify keep the user's schedule, only re-check it.
+      if (!_scheduleInitialized) {
+        _scheduleInitialized = true;
+        _claimDate = DateTime(claimAt.year, claimAt.month, claimAt.day);
+        _claimTime = TimeOfDay.fromDateTime(claimAt);
+        _returnDate = _claimDate.add(const Duration(days: 1));
+        _returnTime = const TimeOfDay(hour: 17, minute: 0);
+      }
+      _clampSchedule();
       _pin.clear();
-      _error = null;
+      _error = removedNames.isEmpty
+          ? null
+          : "${_joinNames(removedNames)} "
+              "${removedNames.length == 1 ? "is" : "are"} no longer available "
+              "and ${removedNames.length == 1 ? "was" : "were"} removed from your list.";
     });
+  }
+
+  bool _scheduleInitialized = false;
+
+  /// Re-verify for "check status" should land on the status screen.
+  bool _pendingStatusAfterPin = false;
+
+  String _cartItemName(int id) {
+    for (final e in _catalog) {
+      if (e.id == id) {
+        final room = e.room.trim();
+        return room.isEmpty ? e.name : "${e.name} ($room)";
+      }
+    }
+    return "Equipment #$id";
+  }
+
+  String _joinNames(List<String> names) {
+    if (names.length <= 1) return names.join();
+    if (names.length == 2) return "${names[0]} and ${names[1]}";
+    return "${names.sublist(0, names.length - 1).join(", ")} and ${names.last}";
+  }
+
+  /// Shows [message] where the user can see it: inline on the form, as a
+  /// SnackBar on the blocked / status / success screens.
+  void _notify(String message) {
+    if (!mounted) return;
+    if (_phase == _BorrowPhase.form) {
+      setState(() => _error = message);
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(behavior: SnackBarBehavior.floating, content: Text(message)),
+    );
   }
 
   Future<void> _loadStatus() async {
@@ -461,6 +492,7 @@ class _BorrowScreenState extends State<BorrowScreen>
     });
     // Status needs an active PIN session — re-verify if we cleared after submit.
     if (!_api.hasReporterToken) {
+      _pendingStatusAfterPin = true;
       setState(() {
         _busy = false;
         _phase = _BorrowPhase.pin;
@@ -475,6 +507,7 @@ class _BorrowScreenState extends State<BorrowScreen>
     if (!mounted) return;
 
     if (data["pin_required"] == true) {
+      _pendingStatusAfterPin = true;
       setState(() {
         _busy = false;
         _phase = _BorrowPhase.pin;
@@ -487,10 +520,8 @@ class _BorrowScreenState extends State<BorrowScreen>
     }
 
     if (data["success"] != true) {
-      setState(() {
-        _busy = false;
-        _error = data["message"]?.toString() ?? "Could not load status.";
-      });
+      setState(() => _busy = false);
+      _notify(data["message"]?.toString() ?? "Could not load status.");
       return;
     }
 
@@ -531,6 +562,47 @@ class _BorrowScreenState extends State<BorrowScreen>
     return mins >= 9 * 60 && mins <= 17 * 60 && t.minute % 30 == 0;
   }
 
+  static const _minBorrowGap = Duration(hours: 5);
+
+  DateTime _roundUpToSlot(DateTime t) {
+    final partial = t.second > 0 || t.millisecond > 0 || t.microsecond > 0;
+    final mins = t.hour * 60 + t.minute + (partial ? 1 : 0);
+    final rounded = ((mins + 29) ~/ 30) * 30;
+    return DateTime(t.year, t.month, t.day).add(Duration(minutes: rounded));
+  }
+
+  /// Snaps a slot-aligned time into office hours (9:00 AM – 5:00 PM),
+  /// rolling to 9:00 AM the next day when it falls after closing.
+  DateTime _toOfficeHours(DateTime t) {
+    final mins = t.hour * 60 + t.minute;
+    if (mins < 9 * 60) return DateTime(t.year, t.month, t.day, 9);
+    if (mins > 17 * 60) return DateTime(t.year, t.month, t.day + 1, 9);
+    return t;
+  }
+
+  DateTime _earliestClaimAt() =>
+      _toOfficeHours(_roundUpToSlot(DateTime.now()));
+
+  DateTime _minReturnAt(DateTime claimAt) =>
+      _toOfficeHours(_roundUpToSlot(claimAt.add(_minBorrowGap)));
+
+  /// Keeps claim at or after the earliest slot and return ≥ claim + 5 hours.
+  /// Call inside setState.
+  void _clampSchedule() {
+    final earliest = _earliestClaimAt();
+    var claimAt = _combine(_claimDate, _claimTime);
+    if (claimAt.isBefore(earliest)) {
+      claimAt = earliest;
+      _claimDate = DateTime(earliest.year, earliest.month, earliest.day);
+      _claimTime = TimeOfDay.fromDateTime(earliest);
+    }
+    final minReturn = _minReturnAt(claimAt);
+    if (_combine(_returnDate, _returnTime).isBefore(minReturn)) {
+      _returnDate = DateTime(minReturn.year, minReturn.month, minReturn.day);
+      _returnTime = TimeOfDay.fromDateTime(minReturn);
+    }
+  }
+
   Future<void> _submit() async {
     if (_busy) return;
     if (_cart.isEmpty) {
@@ -568,20 +640,23 @@ class _BorrowScreenState extends State<BorrowScreen>
       return;
     }
 
-    final today = DateTime.now();
-    final todayStart = DateTime(today.year, today.month, today.day);
-    if (_claimDate.isBefore(todayStart)) {
-      setState(() => _error = "Claim date cannot be before today.");
-      return;
-    }
-
     final claimAt = _combine(_claimDate, _claimTime);
     final returnAt = _combine(_returnDate, _returnTime);
-    if (returnAt.isBefore(claimAt)) {
-      setState(() => _error = "Return must be on or after the claim time.");
+    if (claimAt.isBefore(_earliestClaimAt())) {
+      setState(() {
+        _clampSchedule();
+        _error = "Claim time has already passed. Pick a later slot.";
+      });
       return;
     }
-    if (returnAt.difference(claimAt).inDays > 30) {
+    if (returnAt.isBefore(_minReturnAt(claimAt))) {
+      setState(() {
+        _clampSchedule();
+        _error = "Return must be at least 5 hours after the claim time.";
+      });
+      return;
+    }
+    if (returnAt.isAfter(claimAt.add(const Duration(days: 30)))) {
       setState(
         () => _error =
             "Expected return cannot be more than 30 days after the borrow date.",
@@ -625,6 +700,100 @@ class _BorrowScreenState extends State<BorrowScreen>
       _error = null;
     });
 
+    FocusManager.instance.primaryFocus?.unfocus();
+    _showSubmittingDialog();
+    try {
+      await _sendBorrow(
+        claimAt: claimAt,
+        returnAt: returnAt,
+        location: location,
+        purpose: purpose,
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = "Could not submit borrow request. Please try again.";
+        });
+      }
+    } finally {
+      _closeSubmittingDialog();
+    }
+  }
+
+  /// Same id for retries of the same request, so a retry after a lost reply
+  /// replays the first slip instead of creating a duplicate.
+  String? _submissionId;
+  String? _submissionSignature;
+
+  String _submissionIdFor(String signature) {
+    if (_submissionId == null || _submissionSignature != signature) {
+      _submissionId = ApiErrors.newSubmissionId();
+      _submissionSignature = signature;
+    }
+    return _submissionId!;
+  }
+
+  bool _submittingDialogOpen = false;
+
+  void _showSubmittingDialog() {
+    _submittingDialogOpen = true;
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => PopScope(
+          canPop: false,
+          child: Dialog(
+            backgroundColor: Colors.white,
+            elevation: 0,
+            insetPadding: const EdgeInsets.symmetric(horizontal: 36),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(_radius),
+            ),
+            child: const Padding(
+              padding: EdgeInsets.fromLTRB(22, 30, 22, 28),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 36,
+                    height: 36,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 3,
+                      color: _blue,
+                    ),
+                  ),
+                  SizedBox(height: 18),
+                  Text(
+                    "Submitting request...",
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 15,
+                      color: _ink,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ).whenComplete(() => _submittingDialogOpen = false),
+    );
+  }
+
+  void _closeSubmittingDialog() {
+    if (!_submittingDialogOpen || !mounted) return;
+    _submittingDialogOpen = false;
+    Navigator.of(context, rootNavigator: true).pop();
+  }
+
+  Future<void> _sendBorrow({
+    required DateTime claimAt,
+    required DateTime returnAt,
+    required String location,
+    required String purpose,
+  }) async {
     // Refresh catalog availability before submit (web searches live stock).
     final refreshed = await _refreshCatalogForSubmit();
     if (!mounted) return;
@@ -645,9 +814,15 @@ class _BorrowScreenState extends State<BorrowScreen>
       return;
     }
 
+    final borrowIso = _isoLocal(claimAt);
+    final returnIso = _isoLocal(returnAt);
     final data = await _api.submitBorrow(
-      borrowDateIso: _isoLocal(claimAt),
-      returnDateIso: _isoLocal(returnAt),
+      submissionId: _submissionIdFor(
+        "$borrowIso|$returnIso|$location|$purpose|"
+        "${items.map((e) => e["equipment_id"]).join(",")}",
+      ),
+      borrowDateIso: borrowIso,
+      returnDateIso: returnIso,
       location: location,
       purpose: purpose,
       items: items,
@@ -695,6 +870,8 @@ class _BorrowScreenState extends State<BorrowScreen>
     }
 
     _stopPassTimer();
+    _submissionId = null;
+    _scheduleInitialized = false;
     setState(() {
       _busy = false;
       _phase = _BorrowPhase.success;
@@ -741,12 +918,12 @@ class _BorrowScreenState extends State<BorrowScreen>
 
     final byId = {for (final e in equipment) e.id: e};
     final nextCart = <int, int>{};
-    final adjusted = <String>[];
+    final removedNames = <String>[];
 
     for (final entry in _cart.entries) {
       final fresh = byId[entry.key];
       if (fresh == null || fresh.available <= 0) {
-        adjusted.add("Removed unavailable item from cart.");
+        removedNames.add(_cartItemName(entry.key));
         continue;
       }
       nextCart[entry.key] = 1;
@@ -762,12 +939,16 @@ class _BorrowScreenState extends State<BorrowScreen>
           Map<String, dynamic>.from(data["caution"] as Map),
         );
       }
-      if (adjusted.isNotEmpty) {
-        _error = adjusted.toSet().join(" ");
+      if (removedNames.isNotEmpty) {
+        _error = "${_joinNames(removedNames)} "
+            "${removedNames.length == 1 ? "is" : "are"} no longer available "
+            "and ${removedNames.length == 1 ? "was" : "were"} removed. "
+            "Review your list, then submit again.";
       }
     });
 
-    return true;
+    // Don't send a smaller request than the user reviewed.
+    return removedNames.isEmpty;
   }
 
   List<String> get _roomOptions {
@@ -1313,42 +1494,45 @@ class _BorrowScreenState extends State<BorrowScreen>
 
   Future<void> _pickDay({required bool claim}) async {
     final initial = claim ? _claimDate : _returnDate;
-    final first = claim
-        ? DateTime.now()
-        : _claimDate;
+    final firstAt = claim
+        ? _earliestClaimAt()
+        : _minReturnAt(_combine(_claimDate, _claimTime));
+    final first = DateTime(firstAt.year, firstAt.month, firstAt.day);
+    // Return is capped at 30 days after the claim (server rule).
+    var last = claim
+        ? DateTime.now().add(const Duration(days: 60))
+        : DateTime(_claimDate.year, _claimDate.month, _claimDate.day + 30);
+    if (last.isBefore(first)) last = first;
     final picked = await showDatePicker(
       context: context,
-      initialDate: initial.isBefore(first) ? first : initial,
-      firstDate: DateTime(first.year, first.month, first.day),
-      lastDate: DateTime.now().add(const Duration(days: 60)),
+      initialDate: initial.isBefore(first)
+          ? first
+          : (initial.isAfter(last) ? last : initial),
+      firstDate: first,
+      lastDate: last,
     );
     if (picked == null || !mounted) return;
     setState(() {
       if (claim) {
         _claimDate = picked;
-        if (_returnDate.isBefore(_claimDate)) _returnDate = _claimDate;
-        // Same-day: keep return time ≥ claim time (web syncReturnMin).
-        if (_sameDay(_returnDate, _claimDate) &&
-            _timeMins(_returnTime) < _timeMins(_claimTime)) {
-          _returnTime = _claimTime;
-        }
       } else {
         _returnDate = picked;
-        if (_sameDay(_returnDate, _claimDate) &&
-            _timeMins(_returnTime) < _timeMins(_claimTime)) {
-          _returnTime = _claimTime;
-        }
       }
+      _clampSchedule();
     });
   }
 
-  bool _sameDay(DateTime a, DateTime b) =>
-      a.year == b.year && a.month == b.month && a.day == b.day;
-
-  int _timeMins(TimeOfDay t) => t.hour * 60 + t.minute;
-
   Future<void> _pickSlot({required bool claim}) async {
     final current = claim ? _claimTime : _returnTime;
+    final day = claim ? _claimDate : _returnDate;
+    final minAt = claim
+        ? _earliestClaimAt()
+        : _minReturnAt(_combine(_claimDate, _claimTime));
+    bool slotAllowed(TimeOfDay slot) =>
+        !_combine(day, slot).isBefore(minAt);
+    final title = claim
+        ? "Office hours · 9:00 AM – 5:00 PM"
+        : "Office hours · at least 5 hrs after claim";
     final chosen = await showModalBottomSheet<TimeOfDay>(
       context: context,
       backgroundColor: Colors.white,
@@ -1360,11 +1544,11 @@ class _BorrowScreenState extends State<BorrowScreen>
           child: ListView(
             shrinkWrap: true,
             children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(20, 16, 20, 8),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
                 child: Text(
-                  "Office hours · 9:00 AM – 5:00 PM",
-                  style: TextStyle(
+                  title,
+                  style: const TextStyle(
                     fontWeight: FontWeight.w800,
                     fontSize: 15,
                     color: _ink,
@@ -1373,12 +1557,20 @@ class _BorrowScreenState extends State<BorrowScreen>
               ),
               for (final slot in _officeSlots)
                 ListTile(
-                  title: Text(_fmtTime(slot)),
+                  enabled: slotAllowed(slot),
+                  title: Text(
+                    _fmtTime(slot),
+                    style: slotAllowed(slot)
+                        ? null
+                        : const TextStyle(color: Color(0xFFCBD5E1)),
+                  ),
                   trailing: slot.hour == current.hour &&
                           slot.minute == current.minute
                       ? const Icon(Icons.check_rounded, color: _blue)
                       : null,
-                  onTap: () => Navigator.pop(context, slot),
+                  onTap: slotAllowed(slot)
+                      ? () => Navigator.pop(context, slot)
+                      : null,
                 ),
             ],
           ),
@@ -1389,18 +1581,10 @@ class _BorrowScreenState extends State<BorrowScreen>
     setState(() {
       if (claim) {
         _claimTime = chosen;
-        if (_sameDay(_returnDate, _claimDate) &&
-            _timeMins(_returnTime) < _timeMins(_claimTime)) {
-          _returnTime = _claimTime;
-        }
       } else {
-        if (_sameDay(_returnDate, _claimDate) &&
-            _timeMins(chosen) < _timeMins(_claimTime)) {
-          _returnTime = _claimTime;
-        } else {
-          _returnTime = chosen;
-        }
+        _returnTime = chosen;
       }
+      _clampSchedule();
     });
   }
 
@@ -1525,6 +1709,8 @@ class _BorrowScreenState extends State<BorrowScreen>
     _api.clearReporterToken();
     _employeeId.clear();
     _pin.clear();
+    _scheduleInitialized = false;
+    _pendingStatusAfterPin = false;
     setState(() {
       _phase = _BorrowPhase.pin;
       _borrower = null;
@@ -1552,12 +1738,19 @@ class _BorrowScreenState extends State<BorrowScreen>
     });
   }
 
+  /// Leave the borrow module for the Borrow landing slide.
+  void _leaveToLanding() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    _stopPassTimer();
+    _api.clearReporterToken();
+    goToLanding(context, page: HomeScreen.borrowPage);
+  }
+
   Future<void> _requestClose() async {
     if (_busy) return;
 
-    // Already on gate / success / status — leave the borrow module.
     if (_phase != _BorrowPhase.form) {
-      if (mounted) Navigator.of(context).maybePop();
+      if (mounted) _leaveToLanding();
       return;
     }
 
@@ -1672,7 +1865,7 @@ class _BorrowScreenState extends State<BorrowScreen>
       if (discard != true) return;
     }
 
-    _returnToPinGate();
+    _leaveToLanding();
   }
 
   @override
@@ -1680,7 +1873,7 @@ class _BorrowScreenState extends State<BorrowScreen>
     final topInset = MediaQuery.of(context).padding.top;
 
     return PopScope(
-      // Form close goes to PIN gate; only leave the module from other phases.
+      // Form close asks before discarding; other phases pop straight back.
       canPop: _phase != _BorrowPhase.form,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
@@ -1870,7 +2063,7 @@ class _BorrowScreenState extends State<BorrowScreen>
                 ),
                 child: InkWell(
                   borderRadius: BorderRadius.circular(12),
-                  onTap: onClose ?? () => Navigator.maybePop(context),
+                  onTap: onClose ?? _leaveToLanding,
                   child: const SizedBox(
                     width: 36,
                     height: 36,
@@ -2522,7 +2715,8 @@ class _BorrowScreenState extends State<BorrowScreen>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          "Equipment claiming and returns are available from 9:00 AM to 5:00 PM (30-min slots).",
+                          "Equipment claiming and returns are available from 9:00 AM to 5:00 PM (30-min slots). "
+                          "Return at least 5 hours after claim.",
                           style: TextStyle(
                             color: _muted,
                             fontSize: 12.5,
@@ -2631,15 +2825,7 @@ class _BorrowScreenState extends State<BorrowScreen>
 
   /// Same PIN gate design as Report — shield, 6-slot PIN, forgot flow.
   Widget _buildGate(double topInset) {
-    return TeacherFlowGateShell(
-      current: _gateFlow,
-      enabled: !isVerifyingPin && !isSendingForgot,
-      blue: _blue,
-      ink: _ink,
-      muted: _muted,
-      border: _border,
-      onFlowChanged: (flow) => setState(() => _gateFlow = flow),
-      child: SingleChildScrollView(
+    return SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(20, topInset + 16, 20, 24),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2655,7 +2841,7 @@ class _BorrowScreenState extends State<BorrowScreen>
                   ),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(12),
-                    onTap: () => Navigator.maybePop(context),
+                    onTap: _leaveToLanding,
                     child: const SizedBox(
                       width: 36,
                       height: 36,
@@ -2670,32 +2856,14 @@ class _BorrowScreenState extends State<BorrowScreen>
               ],
             ),
             const SizedBox(height: 12),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 220),
-              switchInCurve: Curves.easeOutCubic,
-              switchOutCurve: Curves.easeInCubic,
-              transitionBuilder: (child, animation) {
-                return FadeTransition(
-                  opacity: animation,
-                  child: SlideTransition(
-                    position: Tween<Offset>(
-                      begin: const Offset(0.04, 0),
-                      end: Offset.zero,
-                    ).animate(animation),
-                    child: child,
-                  ),
-                );
-              },
-              child: Text(
-                TeacherFlowGateShell.titleFor(_gateFlow),
-                key: ValueKey(_gateFlow),
-                style: const TextStyle(
-                  fontSize: 26,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.5,
-                  height: 1.15,
-                  color: _ink,
-                ),
+            const Text(
+              "Borrow equipment",
+              style: TextStyle(
+                fontSize: 26,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.5,
+                height: 1.15,
+                color: _ink,
               ),
             ),
             const SizedBox(height: 22),
@@ -2745,7 +2913,6 @@ class _BorrowScreenState extends State<BorrowScreen>
             if (showForgotPin) ..._forgotPinFields() else ..._verifyFields(),
           ],
         ),
-      ),
     );
   }
 
@@ -3167,7 +3334,7 @@ class _BorrowScreenState extends State<BorrowScreen>
             secondaryTooltip: "My slips",
             secondaryNotice: _caution.hasAny,
             secondaryBadgeCount: _caution.open,
-            onClose: _returnToPinGate,
+            onClose: _leaveToLanding,
           ),
           const SizedBox(height: 14),
           _borrowerCard(),
@@ -3979,7 +4146,7 @@ class _BorrowScreenState extends State<BorrowScreen>
             width: double.infinity,
             height: 52,
             child: FilledButton(
-              onPressed: () => Navigator.maybePop(context),
+              onPressed: _leaveToLanding,
               style: FilledButton.styleFrom(
                 backgroundColor: _blue,
                 foregroundColor: Colors.white,
@@ -4123,7 +4290,9 @@ class _BorrowScreenState extends State<BorrowScreen>
             onSecondary: _busy
                 ? null
                 : () => setState(() {
-                      _phase = _BorrowPhase.form;
+                      _phase = _blockStatus.isRestricted
+                          ? _BorrowPhase.blocked
+                          : _BorrowPhase.form;
                       _error = null;
                     }),
             secondaryIcon: Icons.arrow_back_rounded,

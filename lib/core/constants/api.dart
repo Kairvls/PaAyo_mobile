@@ -6,7 +6,7 @@
 ///   php artisan serve --host=0.0.0.0 --port=8000
 class Api {
   /// LAN IPv4 of this machine (update when Wi‑Fi / hotspot IP changes).
-  static const String host = "192.168.1.14";
+  static const String host = "192.168.137.170";
   static const int port = 8000;
 
   static const String baseUrl = "http://$host:$port/api";
