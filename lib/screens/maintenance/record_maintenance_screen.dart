@@ -46,6 +46,15 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
     "For Replacement",
   ];
 
+  static const _conditions = <(String?, String)>[
+    (null, "Auto"),
+    ("Good", "Operational"),
+    ("Under Maintenance", "Under Maintenance"),
+    ("Critical", "Critical"),
+    ("Damaged", "Damaged"),
+    ("Condemned", "Condemned"),
+  ];
+
   final MaintenanceService _service = MaintenanceService();
   final FlutterSecureStorage _storage = const FlutterSecureStorage();
   final ImagePicker _picker = ImagePicker();
@@ -53,8 +62,12 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
   final TextEditingController _findings = TextEditingController();
   final TextEditingController _repairAction = TextEditingController();
   final TextEditingController _replacementRemarks = TextEditingController();
+  final TextEditingController _partsUsed = TextEditingController();
+  final TextEditingController _repairCost = TextEditingController();
+  final TextEditingController _downtimeHours = TextEditingController();
 
   String _status = "Resolved";
+  String? _conditionStatus;
   File? _proof;
   bool _saving = false;
 
@@ -70,6 +83,9 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
     _findings.dispose();
     _repairAction.dispose();
     _replacementRemarks.dispose();
+    _partsUsed.dispose();
+    _repairCost.dispose();
+    _downtimeHours.dispose();
     super.dispose();
   }
 
@@ -120,6 +136,27 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
       return;
     }
 
+    double? repairCost;
+    double? downtimeHours;
+    if (!_isCompleting) {
+      final rawCost = _repairCost.text.trim();
+      if (rawCost.isNotEmpty) {
+        repairCost = double.tryParse(rawCost);
+        if (repairCost == null || repairCost < 0) {
+          _snack("Repair cost must be a valid non-negative number.");
+          return;
+        }
+      }
+      final rawHours = _downtimeHours.text.trim();
+      if (rawHours.isNotEmpty) {
+        downtimeHours = double.tryParse(rawHours);
+        if (downtimeHours == null || downtimeHours < 0) {
+          _snack("Downtime hours must be a valid non-negative number.");
+          return;
+        }
+      }
+    }
+
     setState(() => _saving = true);
 
     final personnelIdStr = await _storage.read(key: "user_id");
@@ -150,6 +187,10 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
           status: _status,
           repairAction: _repairAction.text.trim(),
           replacementRemarks: _replacementRemarks.text.trim(),
+          partsUsed: _partsUsed.text.trim(),
+          repairCost: repairCost,
+          downtimeHours: downtimeHours,
+          conditionStatus: _conditionStatus,
           proofImage: _proof,
         );
       }
@@ -360,6 +401,65 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
                         maxLength: InputLimits.remarks,
                       ),
                     ],
+                    if (!_isCompleting) ...[
+                      const SizedBox(height: 18),
+                      _label("Parts Used", optional: true),
+                      const SizedBox(height: 8),
+                      _input(
+                        _partsUsed,
+                        "e.g. HDMI cable, power supply, thermal paste",
+                        maxLines: 2,
+                        maxLength: 1000,
+                      ),
+                      const SizedBox(height: 18),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _label("Repair Cost (₱)", optional: true),
+                                const SizedBox(height: 8),
+                                _input(
+                                  _repairCost,
+                                  "0.00",
+                                  maxLines: 1,
+                                  maxLength: 12,
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _label("Downtime (hrs)", optional: true),
+                                const SizedBox(height: 8),
+                                _input(
+                                  _downtimeHours,
+                                  "0.0",
+                                  maxLines: 1,
+                                  maxLength: 8,
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 18),
+                      _label("Updated Condition", optional: true),
+                      const SizedBox(height: 10),
+                      _conditionPills(),
+                    ],
                     const SizedBox(height: 18),
                     _label("Proof Photo", optional: true),
                     const SizedBox(height: 10),
@@ -525,6 +625,7 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
     String hint, {
     int maxLines = 1,
     int maxLength = InputLimits.findings,
+    TextInputType? keyboardType,
   }) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -537,6 +638,7 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
         controller: c,
         maxLines: maxLines,
         maxLength: maxLength,
+        keyboardType: keyboardType,
         inputFormatters: [LengthLimitingTextInputFormatter(maxLength)],
         buildCounter: (
           context, {
@@ -588,6 +690,36 @@ class _RecordMaintenanceScreenState extends State<RecordMaintenanceScreen> {
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
                   color: selected == option ? Colors.white : _ink,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _conditionPills() {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final entry in _conditions)
+          GestureDetector(
+            onTap: () => setState(() => _conditionStatus = entry.$1),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: _conditionStatus == entry.$1 ? _blue : _soft,
+                borderRadius: BorderRadius.circular(22),
+              ),
+              child: Text(
+                entry.$2,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: _conditionStatus == entry.$1 ? Colors.white : _ink,
                 ),
               ),
             ),

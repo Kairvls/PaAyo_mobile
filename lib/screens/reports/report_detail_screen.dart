@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import '../../models/maintenance_report.dart';
 import '../../services/maintenance_service.dart';
+import '../../services/role_session.dart';
 import '../../utils/api_errors.dart';
 import '../../utils/input_limits.dart';
 import '../../utils/proof_image.dart';
@@ -35,11 +36,13 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
   final FlutterSecureStorage _storage = const FlutterSecureStorage();
   final TextEditingController _remarks = TextEditingController();
   final Set<int> _selectedItemIds = {};
+  final Map<int, String> _itemDecisions = {};
 
   late Future<MaintenanceReport?> _future;
   bool _submitting = false;
   bool _hasChanges = false;
   int? _personnelId;
+  bool _isSystemAdmin = false;
   File? _image;
   String? _selectedStatus;
   String? _statusValidationError;
@@ -60,9 +63,19 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
 
   Future<void> _loadPersonnelId() async {
     final raw = await _storage.read(key: "user_id");
+    final roleIdRaw = await _storage.read(key: RoleSession.roleIdKey);
+    final roleIdsRaw = await _storage.read(key: RoleSession.roleIdsKey);
+    final activeRole = int.tryParse(roleIdRaw ?? "");
+    final roleIds = (roleIdsRaw ?? "")
+        .split(",")
+        .map((e) => int.tryParse(e.trim()))
+        .whereType<int>()
+        .toList();
     if (!mounted) return;
     setState(() {
       _personnelId = int.tryParse(raw ?? "");
+      _isSystemAdmin = activeRole == RoleSession.adminRoleId ||
+          roleIds.contains(RoleSession.adminRoleId);
     });
   }
 
@@ -70,6 +83,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
     setState(() {
       _future = _service.getReport(widget.reportId);
       _selectedItemIds.clear();
+      _itemDecisions.clear();
       _selectedStatus = null;
       _image = null;
       _statusValidationError = null;
@@ -127,9 +141,15 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
         ];
       case ReportStatuses.processing:
         return const [
+          ReportStatuses.waitingForParts,
           ReportStatuses.forReplacement,
           ReportStatuses.resolved,
-          ReportStatuses.rejected,
+        ];
+      case ReportStatuses.waitingForParts:
+        return const [
+          ReportStatuses.processing,
+          ReportStatuses.forReplacement,
+          ReportStatuses.resolved,
           ReportStatuses.closedCancelled,
         ];
       case ReportStatuses.forReplacement:
@@ -144,8 +164,10 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
 
   bool _canUpdate(MaintenanceReport report) {
     if (_allowedStatuses(report).isEmpty) return false;
-    // In Progress (API: Processing): must be the assigned handler.
-    if (report.status == ReportStatuses.processing) {
+    if (_isSystemAdmin) return true;
+    // In Progress / Waiting for Parts: must be the assigned handler.
+    if (report.status == ReportStatuses.processing ||
+        report.status == ReportStatuses.waitingForParts) {
       return report.assignedPersonnelId != null &&
           report.assignedPersonnelId == _personnelId;
     }
@@ -159,10 +181,658 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
 
   Color _statusColor(String status) => ReportStatuses.color(status);
 
+  bool _isWorkingStatus(String status) =>
+      status == ReportStatuses.processing ||
+      status == ReportStatuses.waitingForParts;
+
+  bool _useMultiItemDecisions(MaintenanceReport report) =>
+      _isWorkingStatus(report.status) &&
+      report.isMultiItem &&
+      report.openItems.isNotEmpty;
+
+  List<String> _itemTargetStatuses(MaintenanceReportItem item) {
+    if (item.status == ReportStatuses.waitingForParts) {
+      return const [
+        ReportStatuses.processing,
+        ReportStatuses.resolved,
+        ReportStatuses.forReplacement,
+      ];
+    }
+    return const [
+      ReportStatuses.waitingForParts,
+      ReportStatuses.resolved,
+      ReportStatuses.forReplacement,
+    ];
+  }
+
+  void _applyAllItemStatus(MaintenanceReport report, String target) {
+    setState(() {
+      for (final item in report.openItems) {
+        if (item.status != target) {
+          _itemDecisions[item.id] = target;
+        }
+      }
+      _equipmentValidationError = null;
+    });
+  }
+
+  Future<String?> _fetchReplacementStockNotice(
+    int reportId, {
+    List<int>? itemIds,
+  }) async {
+    try {
+      final data = await _service.getReplacementStock(
+        reportId: reportId,
+        itemIds: itemIds,
+      );
+      if (data == null || data["has_stock"] != true) return null;
+      final rawItems = data["items"];
+      if (rawItems is! List) return null;
+
+      final lines = <String>[];
+      for (final raw in rawItems) {
+        if (raw is! Map) continue;
+        final candidates = raw["candidates"];
+        if (candidates is! List || candidates.isEmpty) continue;
+        final name = (raw["name"] ?? "Equipment").toString();
+        final rooms = candidates
+            .whereType<Map>()
+            .map((c) => (c["storage"] ?? "").toString().trim())
+            .where((r) => r.isNotEmpty)
+            .toSet()
+            .join(", ");
+        final count = candidates.length;
+        final roomPart = rooms.isNotEmpty ? " in $rooms" : "";
+        lines.add(
+          "• $name: $count spare unit${count == 1 ? '' : 's'}$roomPart",
+        );
+      }
+
+      if (lines.isEmpty) return null;
+      return "Spare stock available:\n${lines.join('\n')}\nYou can swap from stock on the web portal instead of procuring.";
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Widget _buildReplacementStockBanner(String notice) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFEFF6FF),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFBFDBFE)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(top: 1),
+            child: Icon(
+              Icons.inventory_2_outlined,
+              size: 18,
+              color: Color(0xFF1D4ED8),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              notice,
+              style: const TextStyle(
+                fontSize: 12.5,
+                color: Color(0xFF1E3A8A),
+                fontWeight: FontWeight.w600,
+                height: 1.4,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _submitItemDecisions(MaintenanceReport report) async {
+    if (_submitting) return;
+    if (_itemDecisions.isEmpty) {
+      setState(() {
+        _equipmentValidationError =
+            "Choose a new status for at least one open equipment item.";
+      });
+      return;
+    }
+
+    if (_image != null) {
+      final photoError = await ProofImage.validate(_image);
+      if (photoError != null && mounted) {
+        await showSweetAlertError(
+          context: context,
+          title: "Invalid photo",
+          message: photoError,
+        );
+        return;
+      }
+    }
+
+    final counts = <String, int>{};
+    final replacementItemIds = <int>[];
+    for (final entry in _itemDecisions.entries) {
+      final lbl = ReportStatuses.label(entry.value);
+      counts[lbl] = (counts[lbl] ?? 0) + 1;
+      if (entry.value == ReportStatuses.forReplacement) {
+        replacementItemIds.add(entry.key);
+      }
+    }
+    final summaryLines =
+        counts.entries.map((e) => "• ${e.value} ${e.key}").join("\n");
+
+    String? stockNotice;
+    if (replacementItemIds.isNotEmpty) {
+      stockNotice = await _fetchReplacementStockNotice(
+        report.id,
+        itemIds: replacementItemIds,
+      );
+    }
+
+    if (!mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Text(
+          "Update ${_itemDecisions.length} equipment item${_itemDecisions.length == 1 ? '' : 's'}?",
+          style: const TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: 17,
+            color: _ink,
+          ),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              "Apply these status changes:\n\n$summaryLines",
+              style:
+                  const TextStyle(fontSize: 13.5, color: _muted, height: 1.45),
+            ),
+            if (stockNotice != null) ...[
+              const SizedBox(height: 12),
+              _buildReplacementStockBanner(stockNotice),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text("Cancel"),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: _statusAction),
+            child: Text("Update status (${_itemDecisions.length})"),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _submitting = true);
+    try {
+      final response = await _service.updateReportStatus(
+        reportId: report.id,
+        itemStatuses: Map<int, String>.from(_itemDecisions),
+        remarks: _remarks.text.trim(),
+        proofImage: _image,
+      );
+      if (!mounted) return;
+
+      final data = response.data;
+      final ok = response.statusCode != null &&
+          response.statusCode! < 400 &&
+          data is Map &&
+          data["success"] == true;
+
+      if (!ok) {
+        final message = ApiErrors.failureMessage(
+          data,
+          statusCode: response.statusCode,
+          fallback: "Unable to update report.",
+        );
+        await showSweetAlertError(
+          context: context,
+          title: "Unable to update",
+          message: message,
+        );
+        return;
+      }
+
+      final body = Map<String, dynamic>.from(data);
+      final message = ApiErrors.messageFrom(body) ?? "Report updated.";
+
+      await showSweetAlertSuccess(
+        context: context,
+        title: "Status updated",
+        message: message,
+      );
+
+      if (!mounted) return;
+      _hasChanges = true;
+      _remarks.clear();
+      _image = null;
+      _itemDecisions.clear();
+
+      if (body["report"] is Map) {
+        final updated = MaintenanceReport.fromJson(
+          Map<String, dynamic>.from(body["report"] as Map),
+        );
+        if (updated.openItems.isEmpty &&
+            !const {
+              ReportStatuses.pending,
+              ReportStatuses.processing,
+              ReportStatuses.waitingForParts,
+            }.contains(updated.status)) {
+          Navigator.pop(context, true);
+          return;
+        }
+      }
+
+      _reload();
+    } catch (_) {
+      if (!mounted) return;
+      await showSweetAlertError(
+        context: context,
+        title: "Unable to update",
+        message: ApiErrors.noConnection,
+      );
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  Widget _buildEquipmentDecisionsSection(MaintenanceReport report) {
+    final openItems = report.openItems;
+    final hasWaiting =
+        openItems.any((i) => i.status == ReportStatuses.waitingForParts);
+    final applyAllTargets = <String>[
+      if (hasWaiting) ReportStatuses.processing,
+      ReportStatuses.waitingForParts,
+      ReportStatuses.resolved,
+      ReportStatuses.forReplacement,
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Text(
+              "Equipment decisions",
+              style: TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 14,
+                color: _ink,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: _statusAction.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                "${_itemDecisions.length} selected",
+                style: const TextStyle(
+                  color: _statusAction,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            const Spacer(),
+            Text(
+              "${openItems.length} open item${openItems.length == 1 ? '' : 's'}",
+              style: const TextStyle(
+                color: _muted,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF8FAFC),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+          ),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            child: Row(
+              children: [
+                const Text(
+                  "APPLY ALL:",
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.5,
+                    color: _muted,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                for (var idx = 0; idx < applyAllTargets.length; idx++) ...[
+                  if (idx > 0) const SizedBox(width: 6),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: _submitting
+                        ? null
+                        : () =>
+                            _applyAllItemStatus(report, applyAllTargets[idx]),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: ReportStatuses.color(applyAllTargets[idx])
+                              .withValues(alpha: 0.4),
+                        ),
+                      ),
+                      child: Text(
+                        ReportStatuses.label(applyAllTargets[idx]),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: ReportStatuses.color(applyAllTargets[idx]),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                if (_itemDecisions.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: _submitting
+                        ? null
+                        : () => setState(() => _itemDecisions.clear()),
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                      child: Text(
+                        "Clear",
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: _muted,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        for (final item in openItems) ...[
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: _itemDecisions.containsKey(item.id)
+                    ? ReportStatuses.color(_itemDecisions[item.id]!)
+                        .withValues(alpha: 0.55)
+                    : const Color(0xFFE2E8F0),
+                width: _itemDecisions.containsKey(item.id) ? 1.4 : 1,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.equipmentName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 14,
+                              color: _ink,
+                            ),
+                          ),
+                          if ((item.assetTag ?? "").trim().isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF1F5F9),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: const Color(0xFFE2E8F0),
+                                ),
+                              ),
+                              child: Text(
+                                item.assetTag!.trim(),
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF475569),
+                                  letterSpacing: 0.2,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _statusColor(item.status).withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        ReportStatuses.label(item.status),
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: _statusColor(item.status),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (item.issue != null && item.issue!.trim().isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    item.issue!.trim(),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: _muted,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(),
+                  child: Row(
+                    children: [
+                      for (var tIdx = 0;
+                          tIdx < _itemTargetStatuses(item).length;
+                          tIdx++) ...[
+                        if (tIdx > 0) const SizedBox(width: 6),
+                        () {
+                          final target = _itemTargetStatuses(item)[tIdx];
+                          final selected = _itemDecisions[item.id] == target;
+                          final color = ReportStatuses.color(target);
+                          return InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: _submitting
+                                ? null
+                                : () {
+                                    setState(() {
+                                      if (selected) {
+                                        _itemDecisions.remove(item.id);
+                                      } else {
+                                        _itemDecisions[item.id] = target;
+                                      }
+                                      _equipmentValidationError = null;
+                                    });
+                                  },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 7,
+                              ),
+                              decoration: BoxDecoration(
+                                color: selected
+                                    ? color.withValues(alpha: 0.12)
+                                    : Colors.white,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: selected
+                                      ? color
+                                      : const Color(0xFFE2E8F0),
+                                  width: selected ? 1.5 : 1,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      color: color,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    ReportStatuses.label(target),
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: selected
+                                          ? FontWeight.w800
+                                          : FontWeight.w700,
+                                      color: selected ? color : _ink,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        }(),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        _inlineValidationText(_equipmentValidationError),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _remarks,
+          minLines: 2,
+          maxLines: 4,
+          maxLength: InputLimits.remarks,
+          inputFormatters: [
+            LengthLimitingTextInputFormatter(InputLimits.remarks),
+          ],
+          buildCounter: (
+            context, {
+            required currentLength,
+            required isFocused,
+            maxLength,
+          }) =>
+              null,
+          decoration: InputDecoration(
+            hintText: "Remarks (optional)",
+            filled: true,
+            fillColor: Colors.white,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        ReportPhotoAttachment(
+          image: _image,
+          enabled: !_submitting,
+          maxBytes: ProofImage.maxBytesMaintenance,
+          onChanged: (file) => setState(() => _image = file),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton(
+            onPressed: _submitting || _itemDecisions.isEmpty
+                ? null
+                : () => _submitItemDecisions(report),
+            style: FilledButton.styleFrom(
+              backgroundColor: _statusAction,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+            child: Text(
+              _itemDecisions.isEmpty
+                  ? "Update status"
+                  : "Update status (${_itemDecisions.length})",
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   bool _mustSelectEquipment(MaintenanceReport report) {
-    return report.status == ReportStatuses.processing &&
-        report.isMultiItem &&
-        report.openItems.isNotEmpty;
+    if (!_isWorkingStatus(report.status) ||
+        !report.isMultiItem ||
+        report.openItems.isEmpty) {
+      return false;
+    }
+    // Matches web: item selection is required only for Resolved or For Replacement.
+    if (_selectedStatus != null &&
+        _selectedStatus != ReportStatuses.resolved &&
+        _selectedStatus != ReportStatuses.forReplacement) {
+      return false;
+    }
+    return true;
   }
 
   bool _canSubmitInProgressUpdate(MaintenanceReport report) {
@@ -198,14 +868,29 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
 
     switch (status) {
       case ReportStatuses.processing:
-        title = "Mark as in progress?";
-        message = report.isMultiItem
-            ? "You will be assigned to handle this report with ${report.items.length} equipment items. You can resolve or replace each item separately afterward."
-            : "You will be assigned to handle this report. This action cannot be undone.";
+        title = report.status == ReportStatuses.waitingForParts
+            ? "Resume in progress?"
+            : "Mark as in progress?";
+        message = report.status == ReportStatuses.waitingForParts
+            ? "Move this report back to In Progress now that parts are ready?"
+            : (report.isMultiItem
+                ? "You will be assigned to handle this report with ${report.items.length} equipment items. You can resolve or replace each item separately afterward."
+                : "You will be assigned to handle this report. This action cannot be undone.");
         icon = Icons.play_arrow_rounded;
         iconBg = const Color(0xFFEFF6FF);
         iconColor = const Color(0xFF2563EB);
-        confirmLabel = "Start";
+        confirmLabel = report.status == ReportStatuses.waitingForParts
+            ? "Resume"
+            : "Start";
+        break;
+      case ReportStatuses.waitingForParts:
+        title = "Mark waiting for parts?";
+        message =
+            "This report will stay open as Waiting for Parts until replacement parts arrive.";
+        icon = Icons.hourglass_top_rounded;
+        iconBg = const Color(0xFFFFF7ED);
+        iconColor = const Color(0xFFEA580C);
+        confirmLabel = "Confirm";
         break;
       case "Rejected":
         title = "Reject report?";
@@ -262,6 +947,16 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
       message = "$message\n\nRemarks: $remarks";
     }
 
+    String? stockNotice;
+    if (status == ReportStatuses.forReplacement) {
+      stockNotice = await _fetchReplacementStockNotice(
+        report.id,
+        itemIds:
+            _mustSelectEquipment(report) ? _selectedItemIds.toList() : null,
+      );
+      if (!mounted) return false;
+    }
+
     final result = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
@@ -308,6 +1003,10 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                     height: 1.35,
                   ),
                 ),
+                if (stockNotice != null) ...[
+                  const SizedBox(height: 14),
+                  _buildReplacementStockBanner(stockNotice),
+                ],
                 const SizedBox(height: 22),
                 Row(
                   children: [
@@ -418,10 +1117,11 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
     );
     if (!confirmed || !mounted) return;
 
-    final usePartial = report.status == ReportStatuses.processing &&
+    final usePartial = _isWorkingStatus(report.status) &&
         report.isMultiItem &&
         _selectedItemIds.isNotEmpty &&
-        (status == "Resolved" || status == "For Replacement");
+        (status == ReportStatuses.resolved ||
+            status == ReportStatuses.forReplacement);
 
     setState(() => _submitting = true);
 
@@ -477,14 +1177,20 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
           Map<String, dynamic>.from(body["report"] as Map),
         );
         if (updated.openItems.isEmpty &&
-            !const {ReportStatuses.pending, ReportStatuses.processing}
-                .contains(updated.status)) {
+            !const {
+              ReportStatuses.pending,
+              ReportStatuses.processing,
+              ReportStatuses.waitingForParts,
+            }.contains(updated.status)) {
           Navigator.pop(context, true);
           return;
         }
       }
 
-      if (partial || report.isMultiItem || status == ReportStatuses.processing) {
+      if (partial ||
+          report.isMultiItem ||
+          status == ReportStatuses.processing ||
+          status == ReportStatuses.waitingForParts) {
         _reload();
         return;
       }
@@ -520,7 +1226,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
   }
 
   String _updateSubtitle(MaintenanceReport report) {
-    if (report.status == ReportStatuses.processing && report.isMultiItem) {
+    if (_isWorkingStatus(report.status) && report.isMultiItem) {
       return "Resolve fixable items and send others for replacement — one decision at a time.";
     }
     return "Confirm before every status change. Updates cannot be undone on mobile.";
@@ -582,7 +1288,6 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
 
           final allowed = _allowedStatuses(report);
           final canUpdate = _canUpdate(report);
-          final openItems = report.openItems;
 
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
@@ -626,15 +1331,67 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
               const SizedBox(height: 12),
               _InfoCard(
                 title: "Equipment items · ${report.items.length}",
-                subtitle: report.isMultiItem
-                    ? "Each item can be handled separately once work is in progress."
-                    : "Single equipment report",
-                children: report.items
-                    .map((item) => _EquipmentItemCard(
-                          item: item,
-                          statusColor: _statusColor(item.status),
-                        ))
-                    .toList(),
+                subtitle: report.items.length > 5
+                    ? "Swipe horizontally to browse all ${report.items.length} items."
+                    : (report.isMultiItem
+                        ? "Each item can be handled separately once work is in progress."
+                        : "Single equipment report"),
+                children: report.items.length > 5
+                    ? [
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final cardWidth =
+                                (constraints.maxWidth * 0.86).clamp(240.0, 340.0);
+                            return SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              physics: const BouncingScrollPhysics(),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  for (var i = 0; i < report.items.length; i++) ...[
+                                    if (i > 0) const SizedBox(width: 10),
+                                    SizedBox(
+                                      width: cardWidth,
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Padding(
+                                            padding: const EdgeInsets.only(
+                                              left: 2,
+                                              bottom: 4,
+                                            ),
+                                            child: Text(
+                                              "Item ${i + 1} of ${report.items.length}",
+                                              style: const TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w700,
+                                                color: _muted,
+                                              ),
+                                            ),
+                                          ),
+                                          _EquipmentItemCard(
+                                            item: report.items[i],
+                                            statusColor: _statusColor(
+                                              report.items[i].status,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ]
+                    : report.items
+                        .map((item) => _EquipmentItemCard(
+                              item: item,
+                              statusColor: _statusColor(item.status),
+                            ))
+                        .toList(),
               ),
               if (canUpdate) ...[
                 const SizedBox(height: 12),
@@ -642,39 +1399,9 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                   title: "Update status",
                   subtitle: _updateSubtitle(report),
                   children: [
-                    if (report.status == ReportStatuses.processing &&
-                        report.isMultiItem &&
-                        openItems.isNotEmpty) ...[
-                      Text(
-                        "Select at least one equipment item this status update applies to.",
-                        style: TextStyle(
-                          color: _muted,
-                          fontSize: 12,
-                          height: 1.35,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      ...openItems.map(
-                        (item) => _SelectableEquipmentTile(
-                          item: item,
-                          selected: _selectedItemIds.contains(item.id),
-                          statusColor: _statusColor(item.status),
-                          onChanged: (checked) {
-                            setState(() {
-                              if (checked == true) {
-                                _selectedItemIds.add(item.id);
-                              } else {
-                                _selectedItemIds.remove(item.id);
-                              }
-                              _equipmentValidationError = null;
-                            });
-                          },
-                        ),
-                      ),
-                      _inlineValidationText(_equipmentValidationError),
-                      const SizedBox(height: 14),
-                    ],
-                    if (report.status == "Pending") ...[
+                    if (_useMultiItemDecisions(report)) ...[
+                      _buildEquipmentDecisionsSection(report),
+                    ] else if (report.status == "Pending") ...[
                       SizedBox(
                         width: double.infinity,
                         child: FilledButton(
@@ -791,7 +1518,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                           ),
                         ),
                       ),
-                    ] else if (report.status == ReportStatuses.processing ||
+                    ] else if (_isWorkingStatus(report.status) ||
                         report.status == ReportStatuses.forReplacement) ...[
                       AnchoredDropdown<String?>(
                         labelText: "Change status",
@@ -837,13 +1564,15 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                           }
                         },
                         decoration: InputDecoration(
-                          hintText: _selectedStatus == "For Replacement"
+                          hintText: _selectedStatus == ReportStatuses.forReplacement
                               ? "Replacement notes (required)"
-                              : _selectedStatus == "Resolved" ||
-                                      _selectedStatus == "Rejected" ||
-                                      _selectedStatus == "Closed / Cancelled"
-                                  ? "Remarks (required)"
-                                  : "Remarks (optional)",
+                              : _selectedStatus == ReportStatuses.waitingForParts
+                                  ? "Parts needed or supplier notes (optional)"
+                                  : _selectedStatus == ReportStatuses.resolved ||
+                                          _selectedStatus == ReportStatuses.rejected ||
+                                          _selectedStatus == ReportStatuses.closedCancelled
+                                      ? "Remarks (required)"
+                                      : "Remarks (optional)",
                           filled: true,
                           fillColor: Colors.white,
                           border: OutlineInputBorder(
@@ -887,7 +1616,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(
-                    report.status == ReportStatuses.processing ||
+                    _isWorkingStatus(report.status) ||
                             report.status == ReportStatuses.forReplacement
                         ? "Only the assigned personnel can update this report."
                         : "This report cannot be updated from its current status.",
@@ -1076,87 +1805,11 @@ class _EquipmentItemCardState extends State<_EquipmentItemCard> {
   }
 }
 
-class _SelectableEquipmentTile extends StatelessWidget {
-  final MaintenanceReportItem item;
-  final bool selected;
-  final Color statusColor;
-  final ValueChanged<bool?> onChanged;
-
-  const _SelectableEquipmentTile({
-    required this.item,
-    required this.selected,
-    required this.statusColor,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.fromLTRB(8, 10, 12, 10),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF8FAFC),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: selected ? const Color(0xFF2563EB) : const Color(0xFFE2E8F0),
-        ),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Checkbox(value: selected, onChanged: onChanged),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        item.equipmentName,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFF0F172A),
-                        ),
-                      ),
-                    ),
-                    _StatusChip(
-                label: ReportStatuses.label(item.status),
-                color: statusColor,
-              ),
-                  ],
-                ),
-                if (item.issue != null)
-                  Text(
-                    "Current: ${item.status} · ${item.issue}",
-                    style: const TextStyle(
-                      color: Color(0xFF64748B),
-                      fontSize: 12,
-                    ),
-                  ),
-                if (item.isListed) ...[
-                  const SizedBox(height: 8),
-                  _DetailGrid(
-                    rows: item.profileRows.take(8).toList(),
-                    compact: true,
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _DetailGrid extends StatelessWidget {
   final List<MapEntry<String, String>> rows;
-  final bool compact;
 
   const _DetailGrid({
     required this.rows,
-    this.compact = false,
   });
 
   @override
@@ -1179,10 +1832,10 @@ class _DetailGrid extends StatelessWidget {
                 children: [
                   Text(
                     row.key.toUpperCase(),
-                    style: TextStyle(
-                      fontSize: compact ? 9 : 10,
+                    style: const TextStyle(
+                      fontSize: 10,
                       fontWeight: FontWeight.w700,
-                      color: const Color(0xFF94A3B8),
+                      color: Color(0xFF94A3B8),
                       letterSpacing: 0.3,
                     ),
                   ),
@@ -1191,10 +1844,10 @@ class _DetailGrid extends StatelessWidget {
                     row.value,
                     maxLines: wide ? 3 : 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: compact ? 11 : 12,
+                    style: const TextStyle(
+                      fontSize: 12,
                       fontWeight: FontWeight.w600,
-                      color: const Color(0xFF0F172A),
+                      color: Color(0xFF0F172A),
                     ),
                   ),
                 ],

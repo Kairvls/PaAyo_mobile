@@ -5,6 +5,7 @@ class ReportStatuses {
   static const pending = "Pending";
   static const processing = "Processing";
   static const inProgressLabel = "In Progress";
+  static const waitingForParts = "Waiting for Parts";
   static const forReplacement = "For Replacement";
   static const resolved = "Resolved";
   static const rejected = "Rejected";
@@ -14,6 +15,7 @@ class ReportStatuses {
   static const List<String> active = [
     pending,
     processing,
+    waitingForParts,
     forReplacement,
     resolved,
     rejected,
@@ -43,9 +45,11 @@ class ReportStatuses {
         return const Color(0xFFF59E0B);
       case processing:
       case inProgressLabel:
-        return const Color(0xFF7C3AED);
-      case forReplacement:
+        return const Color(0xFF2563EB);
+      case waitingForParts:
         return const Color(0xFFEA580C);
+      case forReplacement:
+        return const Color(0xFF7C3AED);
       case resolved:
         return const Color(0xFF16A34A);
       case rejected:

@@ -19,7 +19,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../widgets/coach_tour.dart';
 import '../home/home_screen.dart';
 class ReportScreen extends StatefulWidget {
-  const ReportScreen({super.key});
+  final String? preVerifiedEmployeeId;
+  final String? preVerifiedName;
+
+  const ReportScreen({
+    super.key,
+    this.preVerifiedEmployeeId,
+    this.preVerifiedName,
+  });
 
   @override
   State<ReportScreen> createState() => _ReportScreenState();
@@ -214,6 +221,9 @@ class _ReportScreenState extends State<ReportScreen>
 
   final ScrollController scrollController = ScrollController();
 
+  /// True when launched from the unified EmployeePortalScreen after PIN verify.
+  bool get _isManagedByPortal => widget.preVerifiedEmployeeId != null;
+
   @override
   void initState() {
     super.initState();
@@ -223,6 +233,22 @@ class _ReportScreenState extends State<ReportScreen>
       if (mounted) setState(() {});
     });
     scrollController.addListener(_onUserActivity);
+
+    if (_isManagedByPortal &&
+        api.hasReporterToken &&
+        !api.reporterTokenExpired) {
+      final verifiedId = widget.preVerifiedEmployeeId!.trim();
+      employeeIdController.text = verifiedId;
+      _draftOwnerId = verifiedId;
+      reporterName = widget.preVerifiedName?.trim() ?? "";
+      reporterVerified = true;
+      _startIdleWatch();
+      _loadAssignedEquipment(verifiedId);
+      _tourChecked = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _initTour();
+      });
+    }
   }
 
   @override
@@ -845,13 +871,18 @@ class _ReportScreenState extends State<ReportScreen>
                   child: InkWell(
                     borderRadius: BorderRadius.circular(12),
                     onTap: () => unawaited(_confirmCloseToPhase1()),
-                    child: const SizedBox(
-                      width: 36,
-                      height: 36,
-                      child: Icon(
-                        Icons.close_rounded,
-                        size: 18,
-                        color: Color(0xFF6B7280),
+                    child: Tooltip(
+                      message: _isManagedByPortal ? "Back to choices" : "Close",
+                      child: SizedBox(
+                        width: 36,
+                        height: 36,
+                        child: Icon(
+                          _isManagedByPortal
+                              ? Icons.arrow_back_rounded
+                              : Icons.close_rounded,
+                          size: 18,
+                          color: const Color(0xFF6B7280),
+                        ),
                       ),
                     ),
                   ),
@@ -1221,7 +1252,9 @@ class _ReportScreenState extends State<ReportScreen>
     WidgetsBinding.instance.removeObserver(this);
     _stopIdleWatch();
     scrollController.removeListener(_onUserActivity);
-    unawaited(api.logoutReporter());
+    if (!_isManagedByPortal) {
+      unawaited(api.logoutReporter());
+    }
     employeeIdController.dispose();
     pinController.dispose();
     forgotIdController.dispose();
@@ -2006,8 +2039,15 @@ class _ReportScreenState extends State<ReportScreen>
     _closeToPhase1();
   }
 
-  /// Leave the report form and go back to the Report landing slide.
+  /// Leave the report form: back to Choice Hub if managed by portal,
+  /// otherwise sign out and go back to landing.
   void _closeToPhase1() {
+    if (_isManagedByPortal) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      _stopIdleWatch();
+      if (mounted) Navigator.of(context).pop();
+      return;
+    }
     unawaited(api.logoutReporter());
     _leaveToLanding();
   }
@@ -2015,7 +2055,7 @@ class _ReportScreenState extends State<ReportScreen>
   void _leaveToLanding() {
     FocusManager.instance.primaryFocus?.unfocus();
     _stopIdleWatch();
-    goToLanding(context, page: HomeScreen.reportPage);
+    goToLanding(context, page: HomeScreen.portalPage);
   }
 
   void _clearReportDraftFields() {
@@ -2050,6 +2090,12 @@ class _ReportScreenState extends State<ReportScreen>
   }) {
     _stopIdleWatch();
     api.clearReporterToken();
+    if (_isManagedByPortal) {
+      if (mounted) {
+        Navigator.of(context).pop(message ?? _reverifyMessage);
+      }
+      return;
+    }
     if (clearId) employeeIdController.clear();
     pinController.clear();
     setState(() {

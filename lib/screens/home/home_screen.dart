@@ -4,12 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 class HomeScreen extends StatefulWidget {
-  static const reportPage = 0;
-  static const borrowPage = 1;
-  static const maintenancePage = 2;
+  static const portalPage = 0;
+  static const maintenancePage = 1;
 
   final int initialPage;
-  const HomeScreen({super.key, this.initialPage = reportPage});
+  const HomeScreen({super.key, this.initialPage = portalPage});
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -59,22 +58,13 @@ class _HomeScreenState extends State<HomeScreen>
     with SingleTickerProviderStateMixin {
   static const _actions = [
     _HomeAction(
-      eyebrow:  "REPORT EQUIPMENT",
-      headline: "Report Equipment\nProblem",
-      subtitle: "Report broken classroom gear with your\nEmployee ID & PIN.",
-      cta:      "Report problem",
-      route:    "/report",
+      eyebrow:  "REPORT & BORROW",
+      headline: "Report or Borrow\nEquipment",
+      subtitle: "Report broken gear or borrow campus\nequipment with your Employee ID & PIN.",
+      cta:      "Continue with PIN",
+      route:    "/portal",
       image:    "assets/images/report_issue_full_bleed.png",
-      icon:     Icons.assignment_outlined,
-    ),
-    _HomeAction(
-      eyebrow:  "BORROW EQUIPMENT",
-      headline: "Borrow\nEquipment",
-      subtitle: "Request campus equipment with your\nEmployee ID & PIN.",
-      cta:      "Borrow equipment",
-      route:    "/borrow",
-      image:    "assets/images/borrow_equipment.png",
-      icon:     Icons.handshake_outlined,
+      icon:     Icons.verified_user_outlined,
     ),
     _HomeAction(
       eyebrow:  "MAINTENANCE",

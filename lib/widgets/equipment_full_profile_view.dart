@@ -4,7 +4,6 @@ import 'package:intl/intl.dart';
 
 import '../models/equipment_full_profile.dart';
 import '../utils/equipment_status.dart';
-import '../utils/equipment_status.dart';
 
 const _ink = Color(0xFF111827);
 const _muted = Color(0xFF9CA3AF);

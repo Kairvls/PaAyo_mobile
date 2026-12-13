@@ -108,7 +108,10 @@ class MaintenanceReportItem {
   }
 
   bool get isOpen =>
-      status == "Pending" || status == "Processing" || status == "In Progress";
+      status == "Pending" ||
+      status == "Processing" ||
+      status == "In Progress" ||
+      status == "Waiting for Parts";
 
   bool get isTerminal =>
       status == "Resolved" ||

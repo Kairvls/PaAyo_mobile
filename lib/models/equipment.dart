@@ -11,6 +11,10 @@ class Equipment {
   final String model;
   final String serial;
   final String room;
+  final String? roomType;
+  final bool isBorrowable;
+  final bool canSchedule;
+  final String? scheduleBlockedReason;
   final String category;
   final String condition;
   final String status; // inventory_status
@@ -25,11 +29,17 @@ class Equipment {
     required this.model,
     required this.serial,
     required this.room,
+    this.roomType,
+    this.isBorrowable = false,
+    this.canSchedule = true,
+    this.scheduleBlockedReason,
     required this.category,
     required this.condition,
     required this.status,
     required this.warranty,
   });
+
+  bool get isInStorage => (roomType ?? '').toLowerCase().contains('storage');
 
   factory Equipment.fromJson(Map<String, dynamic> json) {
     String s(dynamic v, [String fallback = "—"]) {
@@ -37,6 +47,22 @@ class Equipment {
       return (value == null || value.isEmpty || value == "null")
           ? fallback
           : value;
+    }
+
+    String? sn(dynamic v) {
+      final value = v?.toString().trim();
+      return (value == null || value.isEmpty || value == "null") ? null : value;
+    }
+
+    bool b(dynamic v, [bool fallback = false]) {
+      if (v is bool) return v;
+      if (v is num) return v != 0;
+      if (v is String) {
+        final t = v.trim().toLowerCase();
+        if (t == 'true' || t == '1') return true;
+        if (t == 'false' || t == '0') return false;
+      }
+      return fallback;
     }
 
     return Equipment(
@@ -48,6 +74,10 @@ class Equipment {
       model: s(json["model"]),
       serial: s(json["serial_number"] ?? json["serial"]),
       room: s(json["room"] ?? json["room_name"]),
+      roomType: sn(json["room_type"]),
+      isBorrowable: b(json["is_borrowable"] ?? json["equipment_is_borrowable"]),
+      canSchedule: b(json["can_schedule"], true),
+      scheduleBlockedReason: sn(json["schedule_blocked_reason"]),
       category: s(json["category"]),
       condition: s(json["condition"] ?? json["condition_status"]),
       status: s(json["inventory_status"] ?? json["status"], "Unknown"),
@@ -68,6 +98,9 @@ class MaintenanceRecord {
   final String? findings;
   final String? repairAction;
   final String? replacementRemarks;
+  final String? partsUsed;
+  final double? repairCost;
+  final double? downtimeHours;
   final int? equipmentId;
   final String? equipmentName;
   final String? equipmentQr;
@@ -80,6 +113,9 @@ class MaintenanceRecord {
     this.findings,
     this.repairAction,
     this.replacementRemarks,
+    this.partsUsed,
+    this.repairCost,
+    this.downtimeHours,
     this.equipmentId,
     this.equipmentName,
     this.equipmentQr,
@@ -90,6 +126,12 @@ class MaintenanceRecord {
     String? sn(dynamic v) {
       final value = v?.toString().trim();
       return (value == null || value.isEmpty || value == "null") ? null : value;
+    }
+
+    double? dn(dynamic v) {
+      if (v == null) return null;
+      if (v is num) return v.toDouble();
+      return double.tryParse(v.toString().trim());
     }
 
     return MaintenanceRecord(
@@ -105,6 +147,9 @@ class MaintenanceRecord {
       findings: sn(json["equipment_maintenance_findings"]),
       repairAction: sn(json["equipment_maintenance_repair_action"]),
       replacementRemarks: sn(json["equipment_maintenance_replacement_remarks"]),
+      partsUsed: sn(json["equipment_maintenance_parts_used"]),
+      repairCost: dn(json["equipment_maintenance_repair_cost"]),
+      downtimeHours: dn(json["equipment_maintenance_downtime_hours"]),
       equipmentId: int.tryParse(
         (json["equipment_id"] ?? json["equipment_maintenance_equipment_id"])
                 ?.toString() ??

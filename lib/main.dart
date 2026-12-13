@@ -7,8 +7,10 @@ import 'theme/app_theme.dart';
 import 'screens/splash/splash_screen.dart';
 import 'screens/home/home_screen.dart';
 import 'screens/home/maintenance_home_screen.dart';
+import 'screens/portal/employee_portal_screen.dart';
 import 'screens/report/report_screen.dart';
 import 'screens/borrow/borrow_screen.dart';
+import 'screens/borrowing/admin_borrow_queue_screen.dart';
 import 'screens/qr/qr_scanner_screen.dart';
 import 'screens/equipment/equipment_screen.dart';
 import 'screens/history/history_screen.dart';
@@ -58,6 +60,9 @@ class PaAyoMobile extends StatelessWidget {
         '/reports': (_) => const AuthGate(child: ReportsScreen()),
         '/semester-inspections': (_) =>
             const AuthGate(child: SemesterInspectionsScreen()),
+        '/admin-borrowing': (_) =>
+            const AuthGate(child: AdminBorrowQueueScreen()),
+        '/portal': (_) => const EmployeePortalScreen(),
         '/report': (_) => const ReportScreen(),
         '/borrow': (_) => const BorrowScreen(),
       },

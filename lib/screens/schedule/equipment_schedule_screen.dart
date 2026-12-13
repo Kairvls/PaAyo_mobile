@@ -83,7 +83,8 @@ class _EquipmentScheduleScreenState extends State<EquipmentScheduleScreen> {
         final schedules = snapshot.data ?? [];
         // Empty state already has an in-card CTA — only show FAB when
         // schedules exist so users can add another.
-        final showFab = !loading && schedules.isNotEmpty;
+        final showFab =
+            !loading && schedules.isNotEmpty && widget.equipment.canSchedule;
 
         return Scaffold(
           backgroundColor: _page,
@@ -194,6 +195,85 @@ class _EquipmentScheduleScreenState extends State<EquipmentScheduleScreen> {
                                     letterSpacing: 0.3,
                                   ),
                                 ),
+                                if (widget.equipment.isInStorage &&
+                                    widget.equipment.isBorrowable &&
+                                    widget.equipment.canSchedule) ...[
+                                  const SizedBox(height: 10),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFEFF6FF),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: const Color(0xFFBFDBFE),
+                                      ),
+                                    ),
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.inventory_2_outlined,
+                                          size: 14,
+                                          color: Color(0xFF1D4ED8),
+                                        ),
+                                        SizedBox(width: 6),
+                                        Text(
+                                          "Borrowable · In Storage",
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            color: Color(0xFF1E3A8A),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                                if (!widget.equipment.canSchedule) ...[
+                                  const SizedBox(height: 14),
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(12),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFFFFBEB),
+                                      borderRadius: BorderRadius.circular(14),
+                                      border: Border.all(
+                                        color: const Color(0xFFFDE68A),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        const Padding(
+                                          padding: EdgeInsets.only(top: 1),
+                                          child: Icon(
+                                            Icons.info_outline_rounded,
+                                            size: 18,
+                                            color: Color(0xFFB45309),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            widget.equipment
+                                                    .scheduleBlockedReason ??
+                                                "This equipment cannot be scheduled for maintenance right now.",
+                                            style: const TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: Color(0xFF92400E),
+                                              height: 1.4,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                                 const SizedBox(height: 18),
                                 if (schedules.isEmpty)
                                   _buildEmpty()
@@ -233,28 +313,32 @@ class _EquipmentScheduleScreenState extends State<EquipmentScheduleScreen> {
             ),
           ),
           const SizedBox(height: 6),
-          const Text(
-            "Create a schedule so this equipment can be inspected on time.",
+          Text(
+            widget.equipment.canSchedule
+                ? "Create a schedule so this equipment can be inspected on time."
+                : "New schedules are unavailable until this unit is eligible.",
             textAlign: TextAlign.center,
-            style: TextStyle(color: _muted, fontSize: 13, height: 1.4),
+            style: const TextStyle(color: _muted, fontSize: 13, height: 1.4),
           ),
-          const SizedBox(height: 18),
-          FilledButton.icon(
-            onPressed: _create,
-            style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xFF0025CC),
-              foregroundColor: Colors.white,
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
+          if (widget.equipment.canSchedule) ...[
+            const SizedBox(height: 18),
+            FilledButton.icon(
+              onPressed: _create,
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF0025CC),
+                foregroundColor: Colors.white,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+              ),
+              icon: const Icon(Icons.add_rounded),
+              label: const Text(
+                "Create schedule",
+                style: TextStyle(fontWeight: FontWeight.w800),
               ),
             ),
-            icon: const Icon(Icons.add_rounded),
-            label: const Text(
-              "Create schedule",
-              style: TextStyle(fontWeight: FontWeight.w800),
-            ),
-          ),
+          ],
         ],
       ),
     );
@@ -495,9 +579,15 @@ class _ScheduleFormScreenState extends State<_ScheduleFormScreen> {
 
   Future<void> _pickDate() async {
     final now = DateTime.now();
-    final firstDate = DateTime(now.year - 5);
+    final today = DateTime(now.year, now.month, now.day);
+    final existing = _nextDate != null
+        ? DateTime(_nextDate!.year, _nextDate!.month, _nextDate!.day)
+        : null;
+    final firstDate = _isCreate
+        ? today
+        : (existing != null && existing.isBefore(today) ? existing : today);
     final lastDate = DateTime(now.year + 5);
-    var initial = _nextDate ?? now.add(const Duration(days: 30));
+    var initial = existing ?? today.add(const Duration(days: 30));
     if (initial.isBefore(firstDate)) initial = firstDate;
     if (initial.isAfter(lastDate)) initial = lastDate;
     final picked = await showDatePicker(
@@ -626,6 +716,15 @@ class _ScheduleFormScreenState extends State<_ScheduleFormScreen> {
     if (_nextDate == null) {
       _snack("Please choose the next date.");
       return;
+    }
+    if (_isCreate) {
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+      final chosen = DateTime(_nextDate!.year, _nextDate!.month, _nextDate!.day);
+      if (chosen.isBefore(today)) {
+        _snack("Next date cannot be in the past.");
+        return;
+      }
     }
 
     setState(() => _saving = true);

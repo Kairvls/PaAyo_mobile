@@ -57,9 +57,7 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
   static const _ink = Color(0xFF0F172A);
   static const _muted = Color(0xFF64748B);
   static const _blue = Color(0xFF0025CC);
-  static const _blueLight = Color(0xFF93C5FD);
   static const _bg = Colors.white;
-  static const _accent = Color(0xFF0B2F64);
 
   static const _tools = [
     _MaintenanceTool(
@@ -92,6 +90,14 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
     ),
   ];
 
+  static const _borrowingTool = _MaintenanceTool(
+    title: "Borrowing",
+    subtitle: "Release & return",
+    meta: "QR scan",
+    route: "/admin-borrowing",
+    imageAsset: "assets/images/borrow.png",
+  );
+
   static const _reminderDayKey = "schedule_reminder_day";
 
   final FlutterSecureStorage _storage = const FlutterSecureStorage();
@@ -100,6 +106,12 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
   final FocusNode _homeSearchFocus = FocusNode();
   final ScrollController _scrollController = ScrollController();
   String _name = "Maintenance Team";
+  bool _isSystemAdmin = false;
+
+  List<_MaintenanceTool> get _visibleTools => [
+        if (_isSystemAdmin) _borrowingTool,
+        ..._tools,
+      ];
   late Future<MaintenanceRecent> _recentFuture;
   MaintenanceRecent? _cachedRecent;
   double _savedScrollOffset = 0;
@@ -182,9 +194,23 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
 
   Future<void> _loadName() async {
     final stored = await _storage.read(key: "name");
-    if (stored != null && stored.trim().isNotEmpty && mounted) {
-      setState(() => _name = stored.trim());
-    }
+    final roleIdRaw = await _storage.read(key: RoleSession.roleIdKey);
+    final roleIdsRaw = await _storage.read(key: RoleSession.roleIdsKey);
+    final activeRole = int.tryParse(roleIdRaw ?? "");
+    final roleIds = (roleIdsRaw ?? "")
+        .split(",")
+        .map((e) => int.tryParse(e.trim()))
+        .whereType<int>()
+        .toList();
+    final isAdmin = activeRole == RoleSession.adminRoleId ||
+        roleIds.contains(RoleSession.adminRoleId);
+    if (!mounted) return;
+    setState(() {
+      if (stored != null && stored.trim().isNotEmpty) {
+        _name = stored.trim();
+      }
+      _isSystemAdmin = isAdmin;
+    });
   }
 
   Future<void> _refreshRecent({bool keepScroll = false}) async {
@@ -972,11 +998,6 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
     return (labels: labels, overdue: overdue, dueSoon: dueSoon);
   }
 
-  List<double> _sparkFromCount(int n, {required bool up}) {
-    if (up) return [0.2, 0.35, 0.55, 0.45, 0.85];
-    return [0.9, 0.7, 0.35, 0.5, 0.25];
-  }
-
   Widget _buildQuickActions() {
     const gap = 14.0;
     const aspect = 1.12;
@@ -986,13 +1007,14 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 18),
       child: LayoutBuilder(
         builder: (context, constraints) {
+          final tools = _visibleTools;
           final available = constraints.maxWidth;
           final neededForRow =
-              minCardWidth * _tools.length + gap * (_tools.length - 1);
+              minCardWidth * tools.length + gap * (tools.length - 1);
           final useCarousel = available < neededForRow;
           final cardWidth = useCarousel
               ? (available * 0.44).clamp(minCardWidth, 156.0)
-              : (available - gap * (_tools.length - 1)) / _tools.length;
+              : (available - gap * (tools.length - 1)) / tools.length;
           final cardHeight = cardWidth / aspect;
 
           Widget buildCard(_MaintenanceTool tool) {
@@ -1011,14 +1033,14 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
               height: cardHeight,
               child: Row(
                 children: [
-                  for (int i = 0; i < _tools.length; i++) ...[
+                  for (int i = 0; i < tools.length; i++) ...[
                     if (i > 0) const SizedBox(width: gap),
                     Expanded(
                       child: SizedBox(
                         height: cardHeight,
                         child: _ToolCard(
-                          tool: _tools[i],
-                          onTap: () => _onToolTap(_tools[i]),
+                          tool: tools[i],
+                          onTap: () => _onToolTap(tools[i]),
                         ),
                       ),
                     ),
@@ -1034,9 +1056,9 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
               scrollDirection: Axis.horizontal,
               clipBehavior: Clip.none,
               physics: const BouncingScrollPhysics(),
-              itemCount: _tools.length,
+              itemCount: tools.length,
               separatorBuilder: (_, __) => const SizedBox(width: gap),
-              itemBuilder: (context, index) => buildCard(_tools[index]),
+              itemBuilder: (context, index) => buildCard(tools[index]),
             ),
           );
         },
@@ -1095,6 +1117,7 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
     );
   }
 
+  // ignore: unused_element
   Widget _buildStatsSection() {
     return FutureBuilder<MaintenanceRecent>(
       future: _recentFuture,
@@ -1124,6 +1147,7 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
     );
   }
 
+  // ignore: unused_element
   Widget _buildRecentSection() {
     return FutureBuilder<MaintenanceRecent>(
       future: _recentFuture,
@@ -1502,87 +1526,6 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
             },
             icon: const Icon(Icons.tune_rounded, color: _ink, size: 22),
             visualDensity: VisualDensity.compact,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildWelcomeCard() {
-    return Container(
-      width: double.infinity,
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: const Color(0xFFF1EDE6),
-        borderRadius: BorderRadius.circular(24),
-      ),
-      child: Stack(
-        children: [
-          // Image behind — free to fill top↔bottom and spill left without
-          // affecting text layout.
-          Positioned(
-            right: -8,
-            top: 0,
-            bottom: 0,
-            width: 190,
-            child: Image.asset(
-              "assets/images/maintenance_home_card_image.png",
-              fit: BoxFit.fitHeight,
-              alignment: Alignment.centerRight,
-              errorBuilder: (_, _, _) => const SizedBox.shrink(),
-            ),
-          ),
-          // Text + CTA on top layer
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 18, 110, 18),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  "Welcome back!",
-                  style: TextStyle(
-                    color: _ink,
-                    fontSize: 20,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  "Scan an equipment QR code to\nmanage its maintenance.",
-                  style: TextStyle(
-                    color: _muted,
-                    fontSize: 12.5,
-                    height: 1.35,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                const SizedBox(height: 14),
-                GestureDetector(
-                  onTap: () => _pushAndKeepSearchClosed(
-                    Navigator.pushNamed(context, "/scanner"),
-                  ),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _accent,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: const Text(
-                      "Start scanning",
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
           ),
         ],
       ),
@@ -1993,181 +1936,6 @@ class _ActivityEmpty extends StatelessWidget {
         ),
       ),
     );
-  }
-}
-
-class _SummaryMetricCard extends StatelessWidget {
-  final String title;
-  final String value;
-  final String dateLabel;
-  final List<double> sparkline;
-  final String changeLabel;
-  final bool changePositive;
-  final String footnote;
-  final VoidCallback onTap;
-
-  const _SummaryMetricCard({
-    required this.title,
-    required this.value,
-    required this.dateLabel,
-    required this.sparkline,
-    required this.changeLabel,
-    required this.changePositive,
-    required this.footnote,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(16),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          width: 260,
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFFEEF0F4)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.04),
-                blurRadius: 12,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFF0F172A),
-                      ),
-                    ),
-                  ),
-                  Text(
-                    dateLabel,
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: Color(0xFF9CA3AF),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Expanded(
-                    child: Text(
-                      value,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 26,
-                        fontWeight: FontWeight.w800,
-                        color: Color(0xFF0F172A),
-                        letterSpacing: -0.6,
-                        height: 1.05,
-                      ),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 56,
-                    height: 28,
-                    child: CustomPaint(
-                      painter: _HomeSparklinePainter(
-                        values: sparkline,
-                        color: changePositive
-                            ? const Color(0xFF16A34A)
-                            : const Color(0xFFEF4444),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Text(
-                    changeLabel,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: changePositive
-                          ? const Color(0xFF16A34A)
-                          : const Color(0xFFEF4444),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      footnote,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Color(0xFF9CA3AF),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _HomeSparklinePainter extends CustomPainter {
-  final List<double> values;
-  final Color color;
-
-  _HomeSparklinePainter({required this.values, required this.color});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (values.length < 2) return;
-    final minV = values.reduce(math.min);
-    final maxV = values.reduce(math.max);
-    final span = (maxV - minV).abs() < 0.001 ? 1.0 : maxV - minV;
-    const pad = 2.0;
-    final h = size.height - pad * 2;
-    final path = Path();
-    for (var i = 0; i < values.length; i++) {
-      final x = size.width * (i / (values.length - 1));
-      final y = pad + h - ((values[i] - minV) / span) * h;
-      if (i == 0) {
-        path.moveTo(x, y);
-      } else {
-        path.lineTo(x, y);
-      }
-    }
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.8
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _HomeSparklinePainter oldDelegate) {
-    return oldDelegate.values != values || oldDelegate.color != color;
   }
 }
 

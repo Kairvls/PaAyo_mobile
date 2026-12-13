@@ -78,3 +78,12 @@ php artisan serve --host=0.0.0.0 --port=8000
 Confirm API from this PC: `http://192.168.1.24:8000/api/rooms`
 
 Helper script: `tool/adb-connect.ps1`
+
+
+in the mobile/web about borrowing since its 5 hrs before it can be return whats the correct logic for that instead? im not sure about 5 hours or should we have a maintenance for that (and does this affect anything?) 
+
+our panel wants to have a one homepage only for reporting and borrowing then 1 pin gate and then inside can have a choice whether to borrow or report
+
+i have a plan in our borrowing mobile that we can apply the bulk scanning like for example the borrower scan the 50 bulk chair equipment then via scanning that we can increment or decrement the item like if 5 below so the tracking is individual since also not just one item is want to borrow like all you borrow if below 5 then  so if bulk tracking how do we track those bulk since they still have individual details right? and if release the system admin may scan those 
+
+in the borrowing side of our system, when scanning a qr code of an item in the mobile for the borrowing, it should pick the other items of the same kind in the room, making it a set and the user may edit the quantity after. the id's of each item should be automatically fetched for preview. after the submission, when releasing of those items starts, the system administrator will have to manually scan each qr code for the individual item ids/qr in the maintenance part of the mobile and will return those ids to the request untill the number of quantity in the requests will be filled. it is also a possibilty  that the requests quantity may not be filled, which is okay too. now when return the bulk, the returning should also be in scanning of the qr code, each items can also be marked with the statuses good, damaged while after each scan. the missing status willl be revealed when the scanning is finished but those items have not been scanned yet.

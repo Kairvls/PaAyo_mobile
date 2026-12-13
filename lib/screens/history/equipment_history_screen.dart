@@ -295,11 +295,73 @@ class _TimelineTile extends StatelessWidget {
                             value: record.replacementRemarks!,
                           ),
                         ],
+                        if (record.partsUsed != null) ...[
+                          const SizedBox(height: 6),
+                          _NoteLine(
+                            label: "Parts used",
+                            value: record.partsUsed!,
+                          ),
+                        ],
+                        if (record.repairCost != null ||
+                            record.downtimeHours != null) ...[
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              if (record.repairCost != null)
+                                _MetricChip(
+                                  icon: Icons.payments_outlined,
+                                  label:
+                                      "₱${record.repairCost!.toStringAsFixed(2)}",
+                                ),
+                              if (record.downtimeHours != null)
+                                _MetricChip(
+                                  icon: Icons.schedule_rounded,
+                                  label:
+                                      "${record.downtimeHours! % 1 == 0 ? record.downtimeHours!.toInt() : record.downtimeHours!.toStringAsFixed(1)} hrs downtime",
+                                ),
+                            ],
+                          ),
+                        ],
                       ],
                     ),
                   ),
                 ],
               ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MetricChip extends StatelessWidget {
+  final IconData icon;
+  final String label;
+
+  const _MetricChip({required this.icon, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13.5, color: const Color(0xFF475569)),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: Color(0xFF334155),
             ),
           ),
         ],

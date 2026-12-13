@@ -278,6 +278,7 @@ class BorrowSubmitResult {
 }
 
 class BorrowSlipItem {
+  final int equipmentId;
   final String name;
   final int qty;
   final String assetTag;
@@ -285,6 +286,7 @@ class BorrowSlipItem {
   final String room;
 
   const BorrowSlipItem({
+    this.equipmentId = 0,
     required this.name,
     required this.qty,
     this.assetTag = "",
@@ -303,6 +305,10 @@ class BorrowSlipItem {
 
   factory BorrowSlipItem.fromJson(Map<String, dynamic> json) {
     return BorrowSlipItem(
+      equipmentId: int.tryParse(
+            (json["equipment_id"] ?? json["id"])?.toString() ?? "",
+          ) ??
+          0,
       name: json["name"]?.toString() ?? "Equipment",
       qty: int.tryParse(json["qty"]?.toString() ?? "") ?? 1,
       assetTag: json["asset_tag"]?.toString() ??
@@ -319,7 +325,13 @@ class BorrowSlip {
   final String status;
   final String statusLabel;
   final String? borrowFrom;
+  final String? borrowFromIso;
   final String? expectedReturn;
+  final String? expectedReturnIso;
+  final String location;
+  final String purpose;
+  final bool canEdit;
+  final bool canCancel;
   final String? denialReason;
   final List<BorrowSlipItem> items;
 
@@ -328,10 +340,18 @@ class BorrowSlip {
     required this.status,
     required this.statusLabel,
     this.borrowFrom,
+    this.borrowFromIso,
     this.expectedReturn,
+    this.expectedReturnIso,
+    this.location = "",
+    this.purpose = "",
+    this.canEdit = false,
+    this.canCancel = false,
     this.denialReason,
     required this.items,
   });
+
+  bool get isPending => status.trim().toLowerCase() == "pending";
 
   factory BorrowSlip.fromJson(Map<String, dynamic> json) {
     final rawItems = json["items"];
@@ -342,16 +362,266 @@ class BorrowSlip {
             .toList()
         : const <BorrowSlipItem>[];
 
+    final status = json["status"]?.toString() ?? "";
+    final pending = status.trim().toLowerCase() == "pending";
+    bool parseFlag(dynamic raw, bool fallback) {
+      if (raw is bool) return raw;
+      if (raw is num) return raw != 0;
+      if (raw is String) {
+        final v = raw.trim().toLowerCase();
+        if (v == "true" || v == "1") return true;
+        if (v == "false" || v == "0") return false;
+      }
+      return fallback;
+    }
+
     return BorrowSlip(
       slipNo: json["slip_no"]?.toString() ?? "",
-      status: json["status"]?.toString() ?? "",
-      statusLabel: json["status_label"]?.toString() ??
-          json["status"]?.toString() ??
-          "",
+      status: status,
+      statusLabel: json["status_label"]?.toString() ?? status,
       borrowFrom: json["borrow_from"]?.toString(),
+      borrowFromIso: json["borrow_from_iso"]?.toString() ??
+          json["borrowing_date"]?.toString(),
       expectedReturn: json["expected_return"]?.toString(),
+      expectedReturnIso: json["expected_return_iso"]?.toString() ??
+          json["borrowing_expected_return_date"]?.toString(),
+      location: (json["location"] ??
+              json["borrowing_event_location"] ??
+              "")
+          .toString()
+          .trim(),
+      purpose: (json["purpose"] ?? json["borrowing_purpose"] ?? "")
+          .toString()
+          .trim(),
+      canEdit: parseFlag(json["can_edit"], pending),
+      canCancel: parseFlag(json["can_cancel"], pending),
       denialReason: json["denial_reason"]?.toString(),
       items: items,
     );
   }
+}
+
+/// Groups same-kind borrowable units in the same room into one editable-quantity set.
+class BorrowSetSelection {
+  final String groupKey;
+  final String name;
+  final int roomId;
+  final String room;
+  final List<BorrowCatalogItem> units;
+  int requestedQty;
+
+  BorrowSetSelection({
+    required this.groupKey,
+    required this.name,
+    required this.roomId,
+    required this.room,
+    required this.units,
+    this.requestedQty = 1,
+  });
+
+  static String keyFor(int roomId, String name) =>
+      "${roomId}_${name.trim().toLowerCase()}";
+
+  int get maxSelectable {
+    if (units.isEmpty) return 1;
+    var total = 0;
+    for (final u in units) {
+      total += u.available > 0 ? u.available : 1;
+    }
+    return total > 0 ? total : units.length;
+  }
+}
+
+class AdminReleasedUnit {
+  final int equipmentId;
+  final String assetTag;
+  final String qrId;
+  final String name;
+  final String serial;
+  final String room;
+  String? returnStatus;
+  String? returnRemarks;
+
+  AdminReleasedUnit({
+    required this.equipmentId,
+    required this.assetTag,
+    this.qrId = "",
+    required this.name,
+    this.serial = "",
+    this.room = "",
+    this.returnStatus,
+    this.returnRemarks,
+  });
+
+  factory AdminReleasedUnit.fromJson(Map<String, dynamic> json) {
+    return AdminReleasedUnit(
+      equipmentId: int.tryParse(
+            (json["equipment_id"] ?? json["id"])?.toString() ?? "",
+          ) ??
+          0,
+      assetTag: (json["asset_tag"] ??
+              json["assetTag"] ??
+              json["equipment_asset_tag"] ??
+              "")
+          .toString()
+          .trim(),
+      qrId: (json["qr_id"] ?? json["qr"] ?? "").toString().trim(),
+      name: (json["name"] ?? json["equipment_name"] ?? "Equipment")
+          .toString()
+          .trim(),
+      serial: (json["serial"] ?? json["equipment_serial_number"] ?? "")
+          .toString()
+          .trim(),
+      room: (json["room"] ?? json["room_name"] ?? "").toString().trim(),
+      returnStatus: json["return_status"]?.toString().trim(),
+      returnRemarks: json["return_remarks"]?.toString().trim(),
+    );
+  }
+}
+
+class AdminBorrowLine {
+  final int lineId;
+  final String equipmentName;
+  final int roomId;
+  final String roomName;
+  final int requestedQty;
+  final int availableUnits;
+  final List<AdminReleasedUnit> scannedUnits;
+
+  AdminBorrowLine({
+    required this.lineId,
+    required this.equipmentName,
+    required this.roomId,
+    required this.roomName,
+    required this.requestedQty,
+    this.availableUnits = 0,
+    List<AdminReleasedUnit>? scannedUnits,
+  }) : scannedUnits = scannedUnits ?? <AdminReleasedUnit>[];
+
+  bool get isFilled => scannedUnits.length >= requestedQty;
+
+  factory AdminBorrowLine.fromJson(Map<String, dynamic> json) {
+    int n(dynamic v) => int.tryParse(v?.toString() ?? "") ?? 0;
+    final rawScanned = json["scanned_units"] ?? json["released_units"];
+    final scanned = rawScanned is List
+        ? rawScanned
+            .whereType<Map>()
+            .map((e) => AdminReleasedUnit.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : <AdminReleasedUnit>[];
+
+    return AdminBorrowLine(
+      lineId: n(json["line_id"] ?? json["id"]),
+      equipmentName:
+          (json["equipment_name"] ?? json["name"] ?? "Equipment").toString().trim(),
+      roomId: n(json["room_id"] ?? json["roomId"]),
+      roomName: (json["room_name"] ?? json["room"] ?? "").toString().trim(),
+      requestedQty: n(json["requested_qty"] ?? json["quantity"] ?? json["qty"]) > 0
+          ? n(json["requested_qty"] ?? json["quantity"] ?? json["qty"])
+          : 1,
+      availableUnits: n(json["available_units"] ?? json["available"]),
+      scannedUnits: scanned,
+    );
+  }
+}
+
+class AdminBorrowSlip {
+  final String slipNo;
+  final String status;
+  final String statusLabel;
+  final String borrowerName;
+  final String borrowerEmployeeId;
+  final String? borrowFrom;
+  final String? borrowFromIso;
+  final String? expectedReturn;
+  final String? expectedReturnIso;
+  final String location;
+  final String purpose;
+  final List<AdminBorrowLine> lines;
+  final List<AdminReleasedUnit> releasedUnits;
+
+  const AdminBorrowSlip({
+    required this.slipNo,
+    required this.status,
+    required this.statusLabel,
+    required this.borrowerName,
+    required this.borrowerEmployeeId,
+    this.borrowFrom,
+    this.borrowFromIso,
+    this.expectedReturn,
+    this.expectedReturnIso,
+    this.location = "",
+    this.purpose = "",
+    required this.lines,
+    required this.releasedUnits,
+  });
+
+  int get totalRequested =>
+      lines.fold<int>(0, (sum, l) => sum + l.requestedQty);
+
+  factory AdminBorrowSlip.fromJson(Map<String, dynamic> json) {
+    final rawLines = json["lines"] ?? json["items"];
+    final lines = rawLines is List
+        ? rawLines
+            .whereType<Map>()
+            .map((e) => AdminBorrowLine.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : const <AdminBorrowLine>[];
+
+    final rawReleased = json["released_units"];
+    final released = rawReleased is List
+        ? rawReleased
+            .whereType<Map>()
+            .map((e) => AdminReleasedUnit.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : const <AdminReleasedUnit>[];
+
+    final status = (json["status"] ?? "").toString().trim();
+    return AdminBorrowSlip(
+      slipNo: (json["slip_no"] ?? "").toString().trim(),
+      status: status,
+      statusLabel: (json["status_label"] ?? status).toString().trim(),
+      borrowerName: (json["borrower_name"] ?? json["borrower"]?["name"] ?? "")
+          .toString()
+          .trim(),
+      borrowerEmployeeId: (json["borrower_employee_id"] ??
+              json["borrower"]?["employee_id"] ??
+              "")
+          .toString()
+          .trim(),
+      borrowFrom: json["borrow_from"]?.toString(),
+      borrowFromIso: json["borrow_from_iso"]?.toString(),
+      expectedReturn: json["expected_return"]?.toString(),
+      expectedReturnIso: json["expected_return_iso"]?.toString(),
+      location: (json["location"] ?? json["borrowing_event_location"] ?? "")
+          .toString()
+          .trim(),
+      purpose: (json["purpose"] ?? json["borrowing_purpose"] ?? "")
+          .toString()
+          .trim(),
+      lines: lines,
+      releasedUnits: released,
+    );
+  }
+}
+
+/// Computes the final bulk-return payload, revealing every unscanned released
+/// unit as `missing` while preserving `good` / `damaged` statuses for scanned units.
+List<AdminReleasedUnit> buildFinalReturnSummary({
+  required List<AdminReleasedUnit> releasedUnits,
+  required Map<int, ({String status, String? remarks})> scannedResults,
+}) {
+  return releasedUnits.map((u) {
+    final scanned = scannedResults[u.equipmentId];
+    return AdminReleasedUnit(
+      equipmentId: u.equipmentId,
+      assetTag: u.assetTag,
+      qrId: u.qrId,
+      name: u.name,
+      serial: u.serial,
+      room: u.room,
+      returnStatus: scanned?.status ?? "missing",
+      returnRemarks: scanned?.remarks,
+    );
+  }).toList();
 }

@@ -580,6 +580,8 @@ class ApiService {
   Future<Map<String, dynamic>> submitBorrow({
     required String borrowDateIso,
     required String returnDateIso,
+    String? borrowTime,
+    String? returnTime,
     required String location,
     required String purpose,
     required List<Map<String, dynamic>> items,
@@ -594,6 +596,10 @@ class ApiService {
           "submission_id": ?submissionId,
           "borrowing_date": borrowDateIso,
           "borrowing_expected_return_date": returnDateIso,
+          if (borrowTime != null && borrowTime.trim().isNotEmpty)
+            "borrowing_time": borrowTime.trim(),
+          if (returnTime != null && returnTime.trim().isNotEmpty)
+            "borrowing_expected_return_time": returnTime.trim(),
           "borrowing_event_location": location.trim(),
           "borrowing_purpose": purpose.trim(),
           if (eventName != null && eventName.trim().isNotEmpty)
@@ -640,6 +646,136 @@ class ApiService {
           data,
           statusCode: e.response?.statusCode,
           fallback: "Could not submit borrow request.",
+        ),
+      };
+    } catch (_) {
+      return {
+        "success": false,
+        "network_error": true,
+        "message": ApiErrors.noConnection,
+      };
+    }
+  }
+
+  /// Updates a Pending borrow slip before System Admin approval.
+  Future<Map<String, dynamic>> updatePendingBorrow({
+    required String slipNo,
+    required String borrowDateIso,
+    required String returnDateIso,
+    String? borrowTime,
+    String? returnTime,
+    required String location,
+    required String purpose,
+    required List<Map<String, dynamic>> items,
+  }) async {
+    try {
+      final response = await dio.put(
+        "$baseUrl/reporter/borrow/${Uri.encodeComponent(slipNo.trim())}",
+        data: {
+          "borrowing_date": borrowDateIso,
+          "borrowing_expected_return_date": returnDateIso,
+          if (borrowTime != null && borrowTime.trim().isNotEmpty)
+            "borrowing_time": borrowTime.trim(),
+          if (returnTime != null && returnTime.trim().isNotEmpty)
+            "borrowing_expected_return_time": returnTime.trim(),
+          "borrowing_event_location": location.trim(),
+          "borrowing_purpose": purpose.trim(),
+          "items": items,
+        },
+        options: _reporterOptions(
+          base: Options(
+            sendTimeout: const Duration(seconds: 45),
+            receiveTimeout: const Duration(seconds: 45),
+            validateStatus: (s) => s != null && s < 500,
+          ),
+        ),
+      );
+      final data = response.data is Map
+          ? Map<String, dynamic>.from(response.data)
+          : <String, dynamic>{};
+      if (response.statusCode == 200 && data["success"] == true) {
+        return data;
+      }
+      data["success"] = false;
+      data["status_code"] = response.statusCode;
+      data["message"] = ApiErrors.failureMessage(
+        data,
+        statusCode: response.statusCode,
+        fallback: "Could not update borrow request.",
+      );
+      return data;
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      if (e.response == null) {
+        return {
+          "success": false,
+          "network_error": true,
+          "message": ApiErrors.noConnection,
+        };
+      }
+      return {
+        "success": false,
+        "status_code": e.response?.statusCode,
+        "pin_required": data is Map ? data["pin_required"] == true : false,
+        "message": ApiErrors.failureMessage(
+          data,
+          statusCode: e.response?.statusCode,
+          fallback: "Could not update borrow request.",
+        ),
+      };
+    } catch (_) {
+      return {
+        "success": false,
+        "network_error": true,
+        "message": ApiErrors.noConnection,
+      };
+    }
+  }
+
+  /// Cancels a Pending borrow slip before System Admin approval.
+  Future<Map<String, dynamic>> cancelPendingBorrow(String slipNo) async {
+    try {
+      final response = await dio.post(
+        "$baseUrl/reporter/borrow/${Uri.encodeComponent(slipNo.trim())}/cancel",
+        options: _reporterOptions(
+          base: Options(
+            sendTimeout: const Duration(seconds: 30),
+            receiveTimeout: const Duration(seconds: 30),
+            validateStatus: (s) => s != null && s < 500,
+          ),
+        ),
+      );
+      final data = response.data is Map
+          ? Map<String, dynamic>.from(response.data)
+          : <String, dynamic>{};
+      if (response.statusCode == 200 && data["success"] == true) {
+        return data;
+      }
+      data["success"] = false;
+      data["status_code"] = response.statusCode;
+      data["message"] = ApiErrors.failureMessage(
+        data,
+        statusCode: response.statusCode,
+        fallback: "Could not cancel borrow request.",
+      );
+      return data;
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      if (e.response == null) {
+        return {
+          "success": false,
+          "network_error": true,
+          "message": ApiErrors.noConnection,
+        };
+      }
+      return {
+        "success": false,
+        "status_code": e.response?.statusCode,
+        "pin_required": data is Map ? data["pin_required"] == true : false,
+        "message": ApiErrors.failureMessage(
+          data,
+          statusCode: e.response?.statusCode,
+          fallback: "Could not cancel borrow request.",
         ),
       };
     } catch (_) {

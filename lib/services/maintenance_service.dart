@@ -242,6 +242,10 @@ class MaintenanceService {
     required String status,
     String? repairAction,
     String? replacementRemarks,
+    String? partsUsed,
+    double? repairCost,
+    double? downtimeHours,
+    String? conditionStatus,
     int? reportId,
     File? proofImage,
   }) async {
@@ -257,6 +261,12 @@ class MaintenanceService {
         "repair_action": repairAction,
       if (replacementRemarks != null && replacementRemarks.isNotEmpty)
         "replacement_remarks": replacementRemarks,
+      if (partsUsed != null && partsUsed.isNotEmpty)
+        "parts_used": partsUsed,
+      "repair_cost": ?repairCost,
+      "downtime_hours": ?downtimeHours,
+      if (conditionStatus != null && conditionStatus.isNotEmpty)
+        "condition_status": conditionStatus,
       if (proofImage != null)
         "proof_image": await MultipartFile.fromFile(
           proofImage.path,
@@ -473,16 +483,19 @@ class MaintenanceService {
   /// POST /maintenance/reports/{id}/status
   Future<Response> updateReportStatus({
     required int reportId,
-    required String status,
+    String? status,
     String? remarks,
     List<int>? reportItemIds,
+    Map<int, String>? itemStatuses,
     File? proofImage,
     bool undo = false,
   }) async {
     await _attachToken();
 
     final formData = FormData();
-    formData.fields.add(MapEntry("status", status));
+    if (status != null && status.isNotEmpty) {
+      formData.fields.add(MapEntry("status", status));
+    }
     if (remarks != null && remarks.isNotEmpty) {
       formData.fields.add(MapEntry("remarks", remarks));
     }
@@ -492,6 +505,13 @@ class MaintenanceService {
     if (reportItemIds != null) {
       for (final itemId in reportItemIds) {
         formData.fields.add(MapEntry("report_item_ids[]", itemId.toString()));
+      }
+    }
+    if (itemStatuses != null && itemStatuses.isNotEmpty) {
+      for (final entry in itemStatuses.entries) {
+        formData.fields.add(
+          MapEntry("item_statuses[${entry.key}]", entry.value),
+        );
       }
     }
     if (proofImage != null) {
@@ -510,5 +530,25 @@ class MaintenanceService {
       "$baseUrl/maintenance/reports/$reportId/status",
       data: formData,
     );
+  }
+
+  /// GET /maintenance/reports/{id}/replacement-stock
+  Future<Map<String, dynamic>?> getReplacementStock({
+    required int reportId,
+    List<int>? itemIds,
+  }) async {
+    await _attachToken();
+    final res = await dio.get(
+      "$baseUrl/maintenance/reports/$reportId/replacement-stock",
+      queryParameters: {
+        if (itemIds != null && itemIds.isNotEmpty)
+          "item_ids": itemIds.map((e) => e.toString()).toList(),
+      },
+    );
+    _throwIfUnauthorized(res);
+    if (res.statusCode == 200 && res.data is Map) {
+      return Map<String, dynamic>.from(res.data as Map);
+    }
+    return null;
   }
 }
