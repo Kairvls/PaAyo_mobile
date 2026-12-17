@@ -390,10 +390,14 @@ class MaintenanceService {
     @Deprecated("Use priority") String? urgency,
     String? search,
     bool archive = false,
+    String sort = "priority",
     int limit = 50,
   }) async {
     await _attachToken();
 
+    final normalizedSort = (sort == "newest" || sort == "oldest")
+        ? sort
+        : "priority";
     final requestedPriority = (priority != null && priority.isNotEmpty)
         ? priority
         : null;
@@ -419,6 +423,7 @@ class MaintenanceService {
           "urgency": serverUrgency,
         if (search != null && search.trim().isNotEmpty) "search": search.trim(),
         if (archive) "archive": 1,
+        "sort": normalizedSort,
         "limit": limit,
       },
     );
@@ -439,6 +444,22 @@ class MaintenanceService {
       }
 
       reports.sort((a, b) {
+        if (normalizedSort == "newest" || normalizedSort == "oldest") {
+          final aDate = a.submittedAt ??
+              a.updatedAt ??
+              DateTime.fromMillisecondsSinceEpoch(0);
+          final bDate = b.submittedAt ??
+              b.updatedAt ??
+              DateTime.fromMillisecondsSinceEpoch(0);
+          final byDate = normalizedSort == "newest"
+              ? bDate.compareTo(aDate)
+              : aDate.compareTo(bDate);
+          if (byDate != 0) return byDate;
+          return normalizedSort == "newest"
+              ? b.id.compareTo(a.id)
+              : a.id.compareTo(b.id);
+        }
+
         final byPriority =
             ReportPriorities.rank(b.priority)
                 .compareTo(ReportPriorities.rank(a.priority));

@@ -8,6 +8,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../models/borrowing.dart';
 import '../../services/admin_borrow_service.dart';
+import '../../widgets/text_prompt_dialog.dart';
 
 /// System Admin continuous QR-scan screen for releasing individual equipment
 /// units into a borrow request. Partial release (fewer than requested) is allowed.
@@ -110,49 +111,14 @@ class _BorrowReleaseScanScreenState extends State<BorrowReleaseScanScreen> {
     await _scanner.stop();
     if (!mounted) return;
 
-    final ctrl = TextEditingController();
-    final entered = await showDialog<String>(
+    final entered = await showTextPromptDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: const Text(
-          "Enter asset tag or QR",
-          style: TextStyle(
-            fontSize: 16.5,
-            fontWeight: FontWeight.w800,
-            color: _ink,
-          ),
-        ),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          textCapitalization: TextCapitalization.characters,
-          textInputAction: TextInputAction.done,
-          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
-          decoration: InputDecoration(
-            hintText: "e.g. CHR-001",
-            filled: true,
-            fillColor: const Color(0xFFF8FAFC),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text("Cancel"),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            style: FilledButton.styleFrom(backgroundColor: _blue),
-            child: const Text("Verify & add"),
-          ),
-        ],
-      ),
+      title: "Enter asset tag or QR",
+      hintText: "e.g. CHR-001",
+      confirmLabel: "Verify & add",
+      confirmColor: _blue,
+      titleColor: _ink,
     );
-    ctrl.dispose();
 
     if (!mounted) return;
     _handlingScan = false;

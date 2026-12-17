@@ -529,6 +529,10 @@ class _BorrowScreenState extends State<BorrowScreen>
   /// Re-verify for "check status" should land on the status screen.
   bool _pendingStatusAfterPin = false;
 
+  /// True when the user opened Borrow Status directly from the post-submit
+  /// "Request sent" screen so Back returns to the Employee Portal Choice Hub.
+  bool _statusOpenedFromSuccess = false;
+
   String _cartItemName(int id) {
     for (final e in _catalog) {
       if (e.id == id) {
@@ -741,12 +745,21 @@ class _BorrowScreenState extends State<BorrowScreen>
       return;
     }
 
+    FocusManager.instance.primaryFocus?.unfocus();
+
+    final confirmed = await _confirmSubmitBorrow(
+      claimAt: claimAt,
+      returnAt: returnAt,
+      location: location,
+      purpose: purpose,
+    );
+    if (!mounted || confirmed != true) return;
+
     setState(() {
       _busy = true;
       _error = null;
     });
 
-    FocusManager.instance.primaryFocus?.unfocus();
     _showSubmittingDialog();
     try {
       await _sendBorrow(
@@ -765,6 +778,172 @@ class _BorrowScreenState extends State<BorrowScreen>
     } finally {
       _closeSubmittingDialog();
     }
+  }
+
+  Future<bool?> _confirmSubmitBorrow({
+    required DateTime claimAt,
+    required DateTime returnAt,
+    required String location,
+    required String purpose,
+  }) {
+    final editingSlip = _editingSlipNo;
+    final totalUnits = _cart.values.fold<int>(0, (sum, q) => sum + q);
+    final lineCount = _cart.length;
+    final itemSummary = totalUnits == lineCount
+        ? "$totalUnits item${totalUnits == 1 ? '' : 's'}"
+        : "$totalUnits unit${totalUnits == 1 ? '' : 's'} ($lineCount item${lineCount == 1 ? '' : 's'})";
+    final claimText = _formatDateTimeValue(claimAt);
+    final returnText = _formatDateTimeValue(returnAt);
+
+    return showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      barrierColor: const Color(0x660F172A),
+      builder: (dialogContext) {
+        return Dialog(
+          backgroundColor: Colors.white,
+          elevation: 0,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 28),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(_radius),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(22, 24, 22, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 52,
+                  height: 52,
+                  decoration: const BoxDecoration(
+                    color: Color(0xFFEFF6FF),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.send_rounded,
+                    color: _blue,
+                    size: 24,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  editingSlip != null
+                      ? "Save changes to $editingSlip?"
+                      : "Submit borrow request?",
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: _ink,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  editingSlip != null
+                      ? "Please review your updated borrow details before saving."
+                      : "Please review your request before sending it for approval.",
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: _muted,
+                    height: 1.35,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: _border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _slipDetailRow(
+                        Icons.inventory_2_outlined,
+                        "Equipment",
+                        itemSummary,
+                      ),
+                      const SizedBox(height: 6),
+                      _slipDetailRow(
+                        Icons.event_available_outlined,
+                        "Claim",
+                        claimText,
+                      ),
+                      const SizedBox(height: 6),
+                      _slipDetailRow(
+                        Icons.event_repeat_outlined,
+                        "Return by",
+                        returnText,
+                      ),
+                      const SizedBox(height: 6),
+                      _slipDetailRow(
+                        Icons.location_on_outlined,
+                        "Location",
+                        location,
+                      ),
+                      if (purpose.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        _slipDetailRow(
+                          Icons.notes_rounded,
+                          "Purpose",
+                          purpose,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () =>
+                            Navigator.of(dialogContext).pop(false),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: _ink,
+                          side: const BorderSide(color: Color(0xFFE2E8F0)),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(_radius),
+                          ),
+                          minimumSize: const Size.fromHeight(46),
+                        ),
+                        child: const Text(
+                          "Cancel",
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: () => Navigator.of(dialogContext).pop(true),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: _blue,
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(_radius),
+                          ),
+                          minimumSize: const Size.fromHeight(46),
+                        ),
+                        child: Text(
+                          editingSlip != null ? "Save changes" : "Submit",
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   /// Same id for retries of the same request, so a retry after a lost reply
@@ -1746,96 +1925,18 @@ class _BorrowScreenState extends State<BorrowScreen>
     final maxQty = _maxQtyForCartItem(id);
     final set = _cartSets[id];
     final label = set?.name ?? _cartItemName(id);
-    final ctrl = TextEditingController(text: "$current");
-    String? dialogError;
 
     final chosen = await showDialog<int>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(_radius),
-          ),
-          title: Text(
-            "Set quantity",
-            style: const TextStyle(
-              fontWeight: FontWeight.w800,
-              fontSize: 17,
-              color: _ink,
-            ),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                "$label ($maxQty available)",
-                style: const TextStyle(
-                  fontSize: 13,
-                  color: _muted,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: ctrl,
-                autofocus: true,
-                keyboardType: TextInputType.number,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                decoration: _fieldDecoration(
-                  hintText: "Enter quantity (1–$maxQty)",
-                ),
-                onChanged: (_) {
-                  if (dialogError != null) {
-                    setDialogState(() => dialogError = null);
-                  }
-                },
-              ),
-              if (dialogError != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  dialogError!,
-                  style: const TextStyle(
-                    color: Color(0xFFDC2626),
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text("Cancel"),
-            ),
-            FilledButton(
-              onPressed: () {
-                final parsed = int.tryParse(ctrl.text.trim());
-                if (parsed == null || parsed < 1) {
-                  setDialogState(
-                    () => dialogError = "Enter a quantity of at least 1.",
-                  );
-                  return;
-                }
-                if (parsed > maxQty) {
-                  setDialogState(
-                    () => dialogError =
-                        "Only $maxQty unit${maxQty == 1 ? '' : 's'} available.",
-                  );
-                  return;
-                }
-                Navigator.pop(ctx, parsed);
-              },
-              style: FilledButton.styleFrom(backgroundColor: _blue),
-              child: const Text("Apply"),
-            ),
-          ],
+      builder: (_) => _CartQuantityDialog(
+        label: label,
+        initialQty: current,
+        maxQty: maxQty,
+        decoration: _fieldDecoration(
+          hintText: "Enter quantity (1–$maxQty)",
         ),
       ),
     );
-    ctrl.dispose();
 
     if (!mounted || chosen == null) return;
     setState(() {
@@ -2302,95 +2403,16 @@ class _BorrowScreenState extends State<BorrowScreen>
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (sheetCtx) {
-        final searchCtrl = TextEditingController();
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) {
-            final q = searchCtrl.text.trim().toLowerCase();
-            final list = options
-                .where(
-                  (e) =>
-                      q.isEmpty ||
-                      e.name.toLowerCase().contains(q) ||
-                      e.room.toLowerCase().contains(q),
-                )
-                .toList();
-            return SafeArea(
-              top: false,
-              child: SizedBox(
-                height: MediaQuery.of(ctx).size.height * 0.58,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const SizedBox(height: 10),
-                    Center(
-                      child: Container(
-                        width: 36,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFE2E8F0),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                      ),
-                    ),
-                    const Padding(
-                      padding: EdgeInsets.fromLTRB(20, 14, 20, 8),
-                      child: Text(
-                        "Change item",
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w800,
-                          color: _ink,
-                        ),
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                      child: TextField(
-                        controller: searchCtrl,
-                        onChanged: (_) => setSheetState(() {}),
-                        decoration: _fieldDecoration(
-                          hintText: "Search equipment",
-                          prefixIcon: const Icon(
-                            Icons.search_rounded,
-                            color: _muted,
-                          ),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
-                        itemCount: list.length,
-                        separatorBuilder: (_, _) =>
-                            const Divider(height: 1, color: _border),
-                        itemBuilder: (_, i) {
-                          final item = list[i];
-                          return ListTile(
-                            title: Text(
-                              item.name,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 14,
-                                color: _ink,
-                              ),
-                            ),
-                            trailing: const Icon(
-                              Icons.swap_horiz_rounded,
-                              color: _blue,
-                            ),
-                            onTap: () => Navigator.pop(ctx, item),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
+      builder: (_) => _ChangeCartItemSheet(
+        options: options,
+        decoration: _fieldDecoration(
+          hintText: "Search equipment",
+          prefixIcon: const Icon(
+            Icons.search_rounded,
+            color: _muted,
+          ),
+        ),
+      ),
     );
 
     if (!mounted || replacement == null) return;
@@ -2720,6 +2742,12 @@ class _BorrowScreenState extends State<BorrowScreen>
     if (_busy) return;
 
     if (_phase == _BorrowPhase.status) {
+      if (_statusOpenedFromSuccess && _isManagedByPortal) {
+        _statusOpenedFromSuccess = false;
+        _popToChoiceHub();
+        return;
+      }
+      _statusOpenedFromSuccess = false;
       setState(() {
         _phase = _blockStatus.isRestricted
             ? _BorrowPhase.blocked
@@ -2730,7 +2758,12 @@ class _BorrowScreenState extends State<BorrowScreen>
     }
 
     if (_phase == _BorrowPhase.success) {
-      if (mounted) _leaveToLanding();
+      if (!mounted) return;
+      if (_isManagedByPortal) {
+        _popToChoiceHub();
+      } else {
+        _leaveToLanding();
+      }
       return;
     }
 
@@ -3066,14 +3099,12 @@ class _BorrowScreenState extends State<BorrowScreen>
                   borderRadius: BorderRadius.circular(12),
                   onTap: onClose ?? _leaveToLanding,
                   child: Tooltip(
-                    message: _isManagedByPortal && _phase != _BorrowPhase.success
-                        ? "Back to choices"
-                        : "Close",
+                    message: _isManagedByPortal ? "Back to choices" : "Close",
                     child: SizedBox(
                       width: 36,
                       height: 36,
                       child: Icon(
-                        _isManagedByPortal && _phase != _BorrowPhase.success
+                        _isManagedByPortal
                             ? Icons.arrow_back_rounded
                             : Icons.close_rounded,
                         size: 18,
@@ -5371,6 +5402,7 @@ class _BorrowScreenState extends State<BorrowScreen>
           _pageHeader(
             title: "Request sent",
             icon: Icons.mark_email_read_outlined,
+            onClose: _isManagedByPortal ? _popToChoiceHub : _leaveToLanding,
           ),
           const SizedBox(height: 18),
           Container(
@@ -5544,7 +5576,7 @@ class _BorrowScreenState extends State<BorrowScreen>
             width: double.infinity,
             height: 52,
             child: FilledButton(
-              onPressed: _leaveToLanding,
+              onPressed: _isManagedByPortal ? _popToChoiceHub : _leaveToLanding,
               style: FilledButton.styleFrom(
                 backgroundColor: _blue,
                 foregroundColor: Colors.white,
@@ -5564,20 +5596,12 @@ class _BorrowScreenState extends State<BorrowScreen>
             width: double.infinity,
             height: 48,
             child: OutlinedButton(
-              onPressed: () {
-                const msg =
-                    "Verify your PIN to check status or submit another request.";
-                if (_isManagedByPortal) {
-                  _handlePinRequired(msg, tone: _GateTone.info);
-                  return;
-                }
-                setState(() {
-                  _phase = _BorrowPhase.pin;
-                  showForgotPin = false;
-                  gateMessage = msg;
-                  gateMessageTone = _GateTone.info;
-                });
-              },
+              onPressed: _busy
+                  ? null
+                  : () {
+                      _statusOpenedFromSuccess = true;
+                      _loadStatus();
+                    },
               style: OutlinedButton.styleFrom(
                 foregroundColor: _blue,
                 side: const BorderSide(color: Color(0xFFC7D2FE)),
@@ -5586,7 +5610,7 @@ class _BorrowScreenState extends State<BorrowScreen>
                 ),
               ),
               child: const Text(
-                "Check status / new request",
+                "Check borrow status",
                 style: TextStyle(fontWeight: FontWeight.w700),
               ),
             ),
@@ -5926,14 +5950,24 @@ class _BorrowScreenState extends State<BorrowScreen>
             showClose: false,
             onSecondary: _busy
                 ? null
-                : () => setState(() {
+                : () {
+                    if (_statusOpenedFromSuccess && _isManagedByPortal) {
+                      _statusOpenedFromSuccess = false;
+                      _popToChoiceHub();
+                      return;
+                    }
+                    _statusOpenedFromSuccess = false;
+                    setState(() {
                       _phase = _blockStatus.isRestricted
                           ? _BorrowPhase.blocked
                           : _BorrowPhase.form;
                       _error = null;
-                    }),
+                    });
+                  },
             secondaryIcon: Icons.arrow_back_rounded,
-            secondaryTooltip: "Back to request",
+            secondaryTooltip: _statusOpenedFromSuccess && _isManagedByPortal
+                ? "Back to choices"
+                : "Back to request",
           ),
         ),
         if (!_busy) _statusOpenLoansNotice(),
@@ -6390,6 +6424,11 @@ class _RoomPickerSheetState extends State<_RoomPickerSheet> {
     super.dispose();
   }
 
+  void _close(String value) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    Navigator.of(context).pop(value);
+  }
+
   String _countLabel(int count) => "";
 
   @override
@@ -6473,14 +6512,14 @@ class _RoomPickerSheetState extends State<_RoomPickerSheet> {
                       label: "All rooms",
                       countLabel: _countLabel(widget.totalAvailable),
                       selected: widget.current.isEmpty,
-                      onTap: () => Navigator.pop(context, ""),
+                      onTap: () => _close(""),
                     ),
                     for (final room in filtered)
                       _roomTile(
                         label: room,
                         countLabel: _countLabel(widget.roomCounts[room] ?? 0),
                         selected: widget.current == room,
-                        onTap: () => Navigator.pop(context, room),
+                        onTap: () => _close(room),
                       ),
                     if (filtered.isEmpty)
                       const Padding(
@@ -6884,6 +6923,252 @@ class _CartRow extends StatelessWidget {
             visualDensity: VisualDensity.compact,
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _CartQuantityDialog extends StatefulWidget {
+  final String label;
+  final int initialQty;
+  final int maxQty;
+  final InputDecoration decoration;
+
+  const _CartQuantityDialog({
+    required this.label,
+    required this.initialQty,
+    required this.maxQty,
+    required this.decoration,
+  });
+
+  @override
+  State<_CartQuantityDialog> createState() => _CartQuantityDialogState();
+}
+
+class _CartQuantityDialogState extends State<_CartQuantityDialog> {
+  static const _ink = Color(0xFF1A1A2E);
+  static const _muted = Color(0xFF6B7280);
+  static const _blue = Color(0xFF0025CC);
+  static const _radius = 16.0;
+
+  late final TextEditingController _ctrl;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: "${widget.initialQty}");
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _close([int? result]) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    Navigator.of(context).pop(result);
+  }
+
+  void _apply() {
+    final parsed = int.tryParse(_ctrl.text.trim());
+    if (parsed == null || parsed < 1) {
+      setState(() => _error = "Enter a quantity of at least 1.");
+      return;
+    }
+    if (parsed > widget.maxQty) {
+      setState(
+        () => _error =
+            "Only ${widget.maxQty} unit${widget.maxQty == 1 ? '' : 's'} available.",
+      );
+      return;
+    }
+    _close(parsed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(_radius),
+      ),
+      title: const Text(
+        "Set quantity",
+        style: TextStyle(
+          fontWeight: FontWeight.w800,
+          fontSize: 17,
+          color: _ink,
+        ),
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            "${widget.label} (${widget.maxQty} available)",
+            style: const TextStyle(
+              fontSize: 13,
+              color: _muted,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _ctrl,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _apply(),
+            decoration: widget.decoration,
+            onChanged: (_) {
+              if (_error != null) {
+                setState(() => _error = null);
+              }
+            },
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _error!,
+              style: const TextStyle(
+                color: Color(0xFFDC2626),
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => _close(),
+          child: const Text("Cancel"),
+        ),
+        FilledButton(
+          onPressed: _apply,
+          style: FilledButton.styleFrom(backgroundColor: _blue),
+          child: const Text("Apply"),
+        ),
+      ],
+    );
+  }
+}
+
+class _ChangeCartItemSheet extends StatefulWidget {
+  final List<BorrowCatalogItem> options;
+  final InputDecoration decoration;
+
+  const _ChangeCartItemSheet({
+    required this.options,
+    required this.decoration,
+  });
+
+  @override
+  State<_ChangeCartItemSheet> createState() => _ChangeCartItemSheetState();
+}
+
+class _ChangeCartItemSheetState extends State<_ChangeCartItemSheet> {
+  static const _ink = Color(0xFF1A1A2E);
+  static const _blue = Color(0xFF0025CC);
+  static const _border = Color(0xFFE5E7EB);
+
+  final _searchCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  void _pick(BorrowCatalogItem item) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    Navigator.of(context).pop(item);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final list = widget.options
+        .where(
+          (e) =>
+              q.isEmpty ||
+              e.name.toLowerCase().contains(q) ||
+              e.room.toLowerCase().contains(q),
+        )
+        .toList();
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: MediaQuery.of(context).size.height * 0.58,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SizedBox(height: 10),
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE2E8F0),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(20, 14, 20, 8),
+                child: Text(
+                  "Change item",
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: _ink,
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: TextField(
+                  controller: _searchCtrl,
+                  onChanged: (_) => setState(() {}),
+                  decoration: widget.decoration,
+                ),
+              ),
+              Expanded(
+                child: ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+                  itemCount: list.length,
+                  separatorBuilder: (_, _) =>
+                      const Divider(height: 1, color: _border),
+                  itemBuilder: (_, i) {
+                    final item = list[i];
+                    return ListTile(
+                      title: Text(
+                        item.name,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                          color: _ink,
+                        ),
+                      ),
+                      trailing: const Icon(
+                        Icons.swap_horiz_rounded,
+                        color: _blue,
+                      ),
+                      onTap: () => _pick(item),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

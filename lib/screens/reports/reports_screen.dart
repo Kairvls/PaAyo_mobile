@@ -31,6 +31,9 @@ class _ReportsScreenState extends State<ReportsScreen>
   /// null = all priorities; otherwise Critical / High / Medium / Low
   String? _priorityFilter;
 
+  /// "priority" (default), "newest", or "oldest"
+  String _sort = "priority";
+
   List<String> get _filters =>
       _archiveMode ? ReportStatuses.archive : ReportStatuses.active;
 
@@ -84,6 +87,23 @@ class _ReportsScreenState extends State<ReportsScreen>
     _reload();
   }
 
+  void _setSort(String sort) {
+    if (_sort == sort) return;
+    setState(() => _sort = sort);
+    _reload();
+  }
+
+  String get _sortLabel {
+    switch (_sort) {
+      case "newest":
+        return "Newest";
+      case "oldest":
+        return "Oldest";
+      default:
+        return "Priority";
+    }
+  }
+
   void _reload() {
     setState(() {
       _future = _service.listReports(
@@ -91,8 +111,46 @@ class _ReportsScreenState extends State<ReportsScreen>
         priority: _priorityFilter,
         search: _search.text.trim().isEmpty ? null : _search.text.trim(),
         archive: _archiveMode,
+        sort: _sort,
       );
     });
+  }
+
+  PopupMenuItem<String> _sortMenuItem(
+    String value,
+    String label,
+    IconData icon,
+  ) {
+    final selected = _sort == value;
+    return PopupMenuItem<String>(
+      value: value,
+      child: Row(
+        children: [
+          Icon(
+            icon,
+            size: 18,
+            color: selected ? const Color(0xFF0025CC) : _muted,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? const Color(0xFF0025CC) : _ink,
+              ),
+            ),
+          ),
+          if (selected)
+            const Icon(
+              Icons.check_rounded,
+              size: 18,
+              color: Color(0xFF0025CC),
+            ),
+        ],
+      ),
+    );
   }
 
   Future<void> _openReport(MaintenanceReport report) async {
@@ -120,6 +178,58 @@ class _ReportsScreenState extends State<ReportsScreen>
           style: const TextStyle(fontWeight: FontWeight.w700, color: _ink),
         ),
         actions: [
+          PopupMenuButton<String>(
+            tooltip: "Sort reports",
+            initialValue: _sort,
+            onSelected: _setSort,
+            color: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+            itemBuilder: (_) => [
+              _sortMenuItem("priority", "Highest priority", Icons.flag_outlined),
+              _sortMenuItem("newest", "Newest first", Icons.schedule_rounded),
+              _sortMenuItem("oldest", "Oldest first", Icons.history_rounded),
+            ],
+            child: Container(
+              margin: const EdgeInsets.symmetric(vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: _sort == "priority"
+                    ? Colors.white
+                    : const Color(0xFFEEF2FF),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: _sort == "priority"
+                      ? const Color(0xFFE2E8F0)
+                      : const Color(0xFFBFDBFE),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.swap_vert_rounded,
+                    size: 16,
+                    color: _sort == "priority"
+                        ? _ink
+                        : const Color(0xFF0025CC),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    _sortLabel,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: _sort == "priority"
+                          ? _ink
+                          : const Color(0xFF0025CC),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
           IconButton(
             onPressed: () => _setArchiveMode(!_archiveMode),
             icon: Icon(

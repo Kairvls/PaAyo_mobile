@@ -7,6 +7,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../models/borrowing.dart';
 import '../../services/admin_borrow_service.dart';
+import '../../widgets/text_prompt_dialog.dart';
 
 /// System Admin QR-first bulk return scanner:
 /// 1. Camera scans each returned unit's QR first.
@@ -84,49 +85,14 @@ class _BorrowReturnScanScreenState extends State<BorrowReturnScanScreen> {
     await _scanner.stop();
     if (!mounted) return;
 
-    final ctrl = TextEditingController();
-    final entered = await showDialog<String>(
+    final entered = await showTextPromptDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: const Text(
-          "Enter asset tag or QR",
-          style: TextStyle(
-            fontSize: 16.5,
-            fontWeight: FontWeight.w800,
-            color: _ink,
-          ),
-        ),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          textCapitalization: TextCapitalization.characters,
-          textInputAction: TextInputAction.done,
-          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
-          decoration: InputDecoration(
-            hintText: "e.g. CHR-001",
-            filled: true,
-            fillColor: const Color(0xFFF8FAFC),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text("Cancel"),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            style: FilledButton.styleFrom(backgroundColor: _blue),
-            child: const Text("Verify"),
-          ),
-        ],
-      ),
+      title: "Enter asset tag or QR",
+      hintText: "e.g. CHR-001",
+      confirmLabel: "Verify",
+      confirmColor: _blue,
+      titleColor: _ink,
     );
-    ctrl.dispose();
 
     if (!mounted) return;
     _handlingScan = false;
@@ -513,13 +479,8 @@ class _BorrowReturnScanScreenState extends State<BorrowReturnScanScreen> {
 
   Future<({String status, String? remarks})?> _promptConditionAfterScan(
     AdminReleasedUnit unit,
-  ) async {
-    final remarksCtrl = TextEditingController(
-      text: _scannedResults[unit.equipmentId]?.remarks ?? "",
-    );
-    var choosingDamage = false;
-
-    final result = await showModalBottomSheet<({String status, String? remarks})>(
+  ) {
+    return showModalBottomSheet<({String status, String? remarks})>(
       context: context,
       isScrollControlled: true,
       isDismissible: false,
@@ -528,189 +489,11 @@ class _BorrowReturnScanScreenState extends State<BorrowReturnScanScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
-      builder: (sheetCtx) {
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) {
-            final bottomInset = MediaQuery.of(ctx).viewInsets.bottom;
-            return Padding(
-              padding: EdgeInsets.fromLTRB(20, 18, 20, bottomInset + 22),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 36,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFE2E8F0),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  const Text(
-                    "MARK RETURN CONDITION",
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.7,
-                      color: _blue,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    unit.name,
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      color: _ink,
-                    ),
-                  ),
-                  if (unit.assetTag.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      unit.assetTag,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: _muted,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 18),
-                  if (!choosingDamage) ...[
-                    Row(
-                      children: [
-                        Expanded(
-                          child: FilledButton.icon(
-                            onPressed: () => Navigator.pop(
-                              ctx,
-                              (status: "good", remarks: null),
-                            ),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFF047857),
-                              foregroundColor: Colors.white,
-                              minimumSize: const Size.fromHeight(50),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                            ),
-                            icon: const Icon(Icons.check_circle_outline_rounded),
-                            label: const Text(
-                              "Good",
-                              style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 15,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: FilledButton.icon(
-                            onPressed: () =>
-                                setSheetState(() => choosingDamage = true),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFFDC2626),
-                              foregroundColor: Colors.white,
-                              minimumSize: const Size.fromHeight(50),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                            ),
-                            icon: const Icon(Icons.report_problem_outlined),
-                            label: const Text(
-                              "Damaged",
-                              style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 15,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ] else ...[
-                    TextField(
-                      controller: remarksCtrl,
-                      maxLines: 2,
-                      autofocus: true,
-                      decoration: InputDecoration(
-                        hintText: "Describe the damage (optional)",
-                        filled: true,
-                        fillColor: const Color(0xFFF8FAFC),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: const BorderSide(color: _border),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: () =>
-                                setSheetState(() => choosingDamage = false),
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: const Size.fromHeight(46),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            child: const Text("Back"),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: FilledButton(
-                            onPressed: () => Navigator.pop(
-                              ctx,
-                              (
-                                status: "damaged",
-                                remarks: remarksCtrl.text.trim().isEmpty
-                                    ? null
-                                    : remarksCtrl.text.trim(),
-                              ),
-                            ),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFFDC2626),
-                              foregroundColor: Colors.white,
-                              minimumSize: const Size.fromHeight(46),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            child: const Text(
-                              "Confirm Damaged",
-                              style: TextStyle(fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                  const SizedBox(height: 8),
-                  Center(
-                    child: TextButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      child: const Text(
-                        "Cancel scan",
-                        style: TextStyle(color: _muted),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
+      builder: (_) => _ReturnConditionSheet(
+        unit: unit,
+        initialRemarks: _scannedResults[unit.equipmentId]?.remarks ?? "",
+      ),
     );
-
-    remarksCtrl.dispose();
-    return result;
   }
 
   /// Finishes scanning and reveals every unscanned released item as Missing.
@@ -1281,6 +1064,218 @@ class _BorrowReturnScanScreenState extends State<BorrowReturnScanScreen> {
                     ),
                   ),
                 ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ReturnConditionSheet extends StatefulWidget {
+  final AdminReleasedUnit unit;
+  final String initialRemarks;
+
+  const _ReturnConditionSheet({
+    required this.unit,
+    required this.initialRemarks,
+  });
+
+  @override
+  State<_ReturnConditionSheet> createState() => _ReturnConditionSheetState();
+}
+
+class _ReturnConditionSheetState extends State<_ReturnConditionSheet> {
+  static const _blue = Color(0xFF0025CC);
+  static const _ink = Color(0xFF0F172A);
+  static const _muted = Color(0xFF64748B);
+  static const _border = Color(0xFFE5E7EB);
+
+  late final TextEditingController _remarksCtrl;
+  bool _choosingDamage = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _remarksCtrl = TextEditingController(text: widget.initialRemarks);
+  }
+
+  @override
+  void dispose() {
+    _remarksCtrl.dispose();
+    super.dispose();
+  }
+
+  void _close([({String status, String? remarks})? result]) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    Navigator.of(context).pop(result);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 18, 20, bottomInset + 22),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Center(
+            child: Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: const Color(0xFFE2E8F0),
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          const Text(
+            "MARK RETURN CONDITION",
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.7,
+              color: _blue,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            widget.unit.name,
+            style: const TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+              color: _ink,
+            ),
+          ),
+          if (widget.unit.assetTag.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              widget.unit.assetTag,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: _muted,
+              ),
+            ),
+          ],
+          const SizedBox(height: 18),
+          if (!_choosingDamage) ...[
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () => _close((status: "good", remarks: null)),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF047857),
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size.fromHeight(50),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    icon: const Icon(Icons.check_circle_outline_rounded),
+                    label: const Text(
+                      "Good",
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 15,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () => setState(() => _choosingDamage = true),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFFDC2626),
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size.fromHeight(50),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    icon: const Icon(Icons.report_problem_outlined),
+                    label: const Text(
+                      "Damaged",
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 15,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ] else ...[
+            TextField(
+              controller: _remarksCtrl,
+              maxLines: 2,
+              autofocus: true,
+              decoration: InputDecoration(
+                hintText: "Describe the damage (optional)",
+                filled: true,
+                fillColor: const Color(0xFFF8FAFC),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: _border),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () {
+                      FocusManager.instance.primaryFocus?.unfocus();
+                      setState(() => _choosingDamage = false);
+                    },
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(46),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: const Text("Back"),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () => _close((
+                      status: "damaged",
+                      remarks: _remarksCtrl.text.trim().isEmpty
+                          ? null
+                          : _remarksCtrl.text.trim(),
+                    )),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFFDC2626),
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size.fromHeight(46),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: const Text(
+                      "Confirm Damaged",
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 8),
+          Center(
+            child: TextButton(
+              onPressed: () => _close(),
+              child: const Text(
+                "Cancel scan",
+                style: TextStyle(color: _muted),
               ),
             ),
           ),

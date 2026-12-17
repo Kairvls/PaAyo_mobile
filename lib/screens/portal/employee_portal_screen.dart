@@ -1048,7 +1048,7 @@ class _EmployeePortalScreenState extends State<EmployeePortalScreen>
                 SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    "You can switch between Reporting and Borrowing without re-entering your PIN. Your session ends once you submit or sign out.",
+                    "You can switch between Reporting and Borrowing without re-entering your PIN. Tap Sign out when you are finished.",
                     style: TextStyle(
                       fontSize: 12,
                       height: 1.4,

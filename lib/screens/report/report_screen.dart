@@ -4148,9 +4148,7 @@ class _ReportScreenState extends State<ReportScreen>
     if (!mounted) return;
     if (submitted == true || succeeded) {
       _submissionId = null;
-      // Like the web, verification ends after each submitted report.
-      unawaited(api.logoutReporter());
-      _leaveToLanding();
+      _closeToPhase1();
     } else if (needsReverify) {
       _returnToGate(message: _reverifyMessage);
     }

@@ -7,6 +7,7 @@ import '../../services/maintenance_service.dart';
 import '../../services/semester_inspection_service.dart';
 import '../../utils/equipment_status.dart';
 import '../../widgets/computer_set_member_sheet.dart';
+import '../../widgets/text_prompt_dialog.dart';
 import '../equipment/equipment_profile_screen.dart';
 import '../history/equipment_history_screen.dart';
 import '../maintenance/record_maintenance_screen.dart';
@@ -235,47 +236,12 @@ class _QRScannerScreenState extends State<QRScannerScreen>
     await _controller.stop();
     if (!mounted) return;
 
-    final ctrl = TextEditingController();
-    final entered = await showDialog<String>(
+    final entered = await showTextPromptDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: const Text(
-          "Enter asset tag or QR code",
-          style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800),
-        ),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          textCapitalization: TextCapitalization.characters,
-          textInputAction: TextInputAction.done,
-          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
-          decoration: InputDecoration(
-            hintText: "e.g. CHR-001 or EQ-QR-...",
-            filled: true,
-            fillColor: const Color(0xFFF8FAFC),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text("Cancel"),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xFF0025CC),
-            ),
-            child: const Text("Look up"),
-          ),
-        ],
-      ),
+      title: "Enter asset tag or QR code",
+      hintText: "e.g. CHR-001 or EQ-QR-...",
+      confirmLabel: "Look up",
     );
-    ctrl.dispose();
 
     if (!mounted) return;
     if (entered == null || entered.isEmpty) {

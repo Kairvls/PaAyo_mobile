@@ -620,7 +620,6 @@ class ApiService {
           ? Map<String, dynamic>.from(response.data)
           : <String, dynamic>{};
       if (response.statusCode == 200 && data["success"] == true) {
-        clearReporterToken();
         return data;
       }
       data["success"] = false;
