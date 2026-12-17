@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../models/borrowing.dart';
@@ -74,11 +75,195 @@ class _BorrowReturnScanScreenState extends State<BorrowReturnScanScreen> {
         .map((b) => b.rawValue?.trim())
         .firstWhere((v) => v != null && v.isNotEmpty, orElse: () => null);
     if (code == null) return;
+    await _processReturnCode(code);
+  }
 
+  Future<void> _promptManualReturnTag() async {
+    if (_handlingScan || _submitting) return;
+    _handlingScan = true;
+    await _scanner.stop();
+    if (!mounted) return;
+
+    final ctrl = TextEditingController();
+    final entered = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text(
+          "Enter asset tag or QR",
+          style: TextStyle(
+            fontSize: 16.5,
+            fontWeight: FontWeight.w800,
+            color: _ink,
+          ),
+        ),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          textCapitalization: TextCapitalization.characters,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+          decoration: InputDecoration(
+            hintText: "e.g. CHR-001",
+            filled: true,
+            fillColor: const Color(0xFFF8FAFC),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text("Cancel"),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            style: FilledButton.styleFrom(backgroundColor: _blue),
+            child: const Text("Verify"),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+
+    if (!mounted) return;
+    _handlingScan = false;
+    if (entered == null || entered.isEmpty) {
+      await _scanner.start();
+      return;
+    }
+    await _processReturnCode(entered);
+  }
+
+  Future<void> _showReleasedChecklistSheet() async {
+    await _scanner.stop();
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                "Released units (${widget.slip.releasedUnits.length})",
+                style: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                  color: _ink,
+                ),
+              ),
+              const SizedBox(height: 12),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 320),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: widget.slip.releasedUnits.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  itemBuilder: (_, i) {
+                    final u = widget.slip.releasedUnits[i];
+                    final rec = _scannedResults[u.equipmentId];
+                    final label = rec == null
+                        ? "Pending scan"
+                        : rec.status == "good"
+                            ? "Good"
+                            : "Damaged";
+                    final color = rec == null
+                        ? _muted
+                        : rec.status == "good"
+                            ? const Color(0xFF047857)
+                            : const Color(0xFFDC2626);
+                    return Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: _border),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  u.name,
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: _ink,
+                                  ),
+                                ),
+                                if (u.assetTag.isNotEmpty)
+                                  Text(
+                                    u.assetTag,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontFamily: "monospace",
+                                      color: _muted,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: color.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              label,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w800,
+                                color: color,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  style: FilledButton.styleFrom(backgroundColor: _blue),
+                  child: const Text("Close"),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (mounted && !_submitting) {
+      await _scanner.start();
+    }
+  }
+
+  Future<void> _processReturnCode(String code) async {
+    if (_handlingScan || _submitting) return;
     _handlingScan = true;
     await _scanner.stop();
 
-    // First try fast local match against releasedUnits; also verify via API.
     AdminReleasedUnit? matched;
     final res = await _service.verifyReturnQr(
       slipNo: widget.slip.slipNo,
@@ -126,6 +311,204 @@ class _BorrowReturnScanScreenState extends State<BorrowReturnScanScreen> {
       await _scanner.start();
       _handlingScan = false;
     }
+  }
+
+  String _formatPeso(double amount) =>
+      NumberFormat.currency(locale: "en_PH", symbol: "₱").format(amount);
+
+  Future<void> _showReturnReceipt({
+    required bool partialReturn,
+    required int remainingCount,
+    required int goodCount,
+    required int damagedCount,
+    required int missingCount,
+    required int lateDays,
+    required double lateFee,
+    required double damageFee,
+    required double missingFee,
+    required double totalFee,
+    required String? feeStatus,
+  }) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      isDismissible: false,
+      enableDrag: false,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFECFDF5),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(
+                      Icons.assignment_turned_in_rounded,
+                      color: Color(0xFF047857),
+                      size: 22,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          partialReturn
+                              ? "Partial Return Recorded"
+                              : "Return Completed",
+                          style: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: _ink,
+                          ),
+                        ),
+                        Text(
+                          "${widget.slip.slipNo} · ${widget.slip.borrowerName}",
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: _muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _countPill("Good: $goodCount", const Color(0xFF047857)),
+                  _countPill("Damaged: $damagedCount", const Color(0xFFD97706)),
+                  if (partialReturn && remainingCount > 0)
+                    _countPill("Still out: $remainingCount", _blue)
+                  else
+                    _countPill("Missing: $missingCount", const Color(0xFFDC2626)),
+                ],
+              ),
+              if (totalFee > 0) ...[
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF2F2),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFFECACA)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              "Assessed Charges",
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFFDC2626),
+                              ),
+                            ),
+                          ),
+                          if (feeStatus != null)
+                            _countPill(feeStatus, const Color(0xFFDC2626)),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      if (lateFee > 0)
+                        _feeRow(
+                          lateDays > 0
+                              ? "Overdue late fee ($lateDays day${lateDays == 1 ? '' : 's'})"
+                              : "Overdue late fee",
+                          _formatPeso(lateFee),
+                        ),
+                      if (damageFee > 0)
+                        _feeRow("Damage assessment fee", _formatPeso(damageFee)),
+                      if (missingFee > 0)
+                        _feeRow("Missing / loss charge", _formatPeso(missingFee)),
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 6),
+                        child: Divider(height: 1, color: Color(0xFFFECACA)),
+                      ),
+                      _feeRow("Total assessed", _formatPeso(totalFee), bold: true),
+                      const SizedBox(height: 4),
+                      const Text(
+                        "Read-only on mobile · Settle or adjust fees in Admin Web.",
+                        style: TextStyle(fontSize: 11, color: _muted),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: FilledButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _blue,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: const Text(
+                    "Done",
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _feeRow(String label, String amount, {bool bold = false}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 12.5,
+                color: _ink,
+                fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
+              ),
+            ),
+          ),
+          Text(
+            amount,
+            style: TextStyle(
+              fontSize: bold ? 13.5 : 12.5,
+              color: bold ? const Color(0xFFDC2626) : _ink,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<({String status, String? remarks})?> _promptConditionAfterScan(
@@ -346,9 +729,11 @@ class _BorrowReturnScanScreenState extends State<BorrowReturnScanScreen> {
         summary.where((u) => u.returnStatus == "damaged").length;
     final missingUnits =
         summary.where((u) => u.returnStatus == "missing").toList();
+    final scannedCount = goodCount + damagedCount;
+    final canPartial = scannedCount > 0 && missingUnits.isNotEmpty;
 
     if (!mounted) return;
-    final confirm = await showModalBottomSheet<bool>(
+    final action = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.white,
@@ -391,7 +776,7 @@ class _BorrowReturnScanScreenState extends State<BorrowReturnScanScreen> {
                     _countPill("Good: $goodCount", const Color(0xFF047857)),
                     _countPill("Damaged: $damagedCount", const Color(0xFFD97706)),
                     _countPill(
-                      "Missing: ${missingUnits.length}",
+                      "Unscanned: ${missingUnits.length}",
                       const Color(0xFFDC2626),
                     ),
                   ],
@@ -409,9 +794,11 @@ class _BorrowReturnScanScreenState extends State<BorrowReturnScanScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          "Unscanned items will be marked MISSING:",
-                          style: TextStyle(
+                        Text(
+                          canPartial
+                              ? "Unscanned units (${missingUnits.length}) — keep out or mark MISSING:"
+                              : "Unscanned items will be marked MISSING:",
+                          style: const TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w800,
                             color: Color(0xFFB91C1C),
@@ -457,43 +844,92 @@ class _BorrowReturnScanScreenState extends State<BorrowReturnScanScreen> {
                   ),
                 ],
                 const SizedBox(height: 18),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: () => Navigator.pop(ctx, false),
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size.fromHeight(46),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        child: const Text(
-                          "Keep scanning",
-                          style: TextStyle(fontWeight: FontWeight.w700),
+                if (canPartial) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(ctx, "partial"),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: _blue,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: FilledButton(
-                        onPressed: () => Navigator.pop(ctx, true),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: _blue,
-                          foregroundColor: Colors.white,
-                          minimumSize: const Size.fromHeight(46),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        child: const Text(
-                          "Submit return",
-                          style: TextStyle(fontWeight: FontWeight.w700),
-                        ),
+                      child: Text(
+                        "Return $scannedCount scanned only (keep ${missingUnits.length} out)",
+                        style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 46,
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(ctx, "final"),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFFDC2626),
+                        side: const BorderSide(color: Color(0xFFFCA5A5)),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      child: Text(
+                        "Finalize slip & mark ${missingUnits.length} missing",
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Center(
+                    child: TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text(
+                        "Keep scanning",
+                        style: TextStyle(color: _muted, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+                ] else
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size.fromHeight(46),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          child: const Text(
+                            "Keep scanning",
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton(
+                          onPressed: () => Navigator.pop(ctx, "final"),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: _blue,
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size.fromHeight(46),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          child: const Text(
+                            "Submit return",
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
               ],
             ),
           ),
@@ -502,15 +938,24 @@ class _BorrowReturnScanScreenState extends State<BorrowReturnScanScreen> {
     );
 
     if (!mounted) return;
-    if (confirm != true) {
+    if (action == null) {
       await _scanner.start();
       return;
     }
 
+    final isPartialReturn = action == "partial";
+    final itemsToSubmit = isPartialReturn
+        ? buildPartialReturnSummary(
+            releasedUnits: widget.slip.releasedUnits,
+            scannedResults: _scannedResults,
+          )
+        : summary;
+
     setState(() => _submitting = true);
     final res = await _service.completeBulkReturn(
       slipNo: widget.slip.slipNo,
-      items: summary,
+      items: itemsToSubmit,
+      partialReturn: isPartialReturn,
     );
     if (!mounted) return;
     setState(() => _submitting = false);
@@ -523,9 +968,20 @@ class _BorrowReturnScanScreenState extends State<BorrowReturnScanScreen> {
       return;
     }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(behavior: SnackBarBehavior.floating, content: Text(res.message)),
+    await _showReturnReceipt(
+      partialReturn: res.partialReturn,
+      remainingCount: res.remainingCount,
+      goodCount: res.goodCount,
+      damagedCount: res.damagedCount,
+      missingCount: res.missingCount,
+      lateDays: res.lateDays,
+      lateFee: res.lateFee,
+      damageFee: res.damageFee,
+      missingFee: res.missingFee,
+      totalFee: res.totalFee,
+      feeStatus: res.feeStatus,
     );
+    if (!mounted) return;
     Navigator.of(context).pop(true);
   }
 
@@ -569,6 +1025,16 @@ class _BorrowReturnScanScreenState extends State<BorrowReturnScanScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: "View released tags",
+            onPressed: _showReleasedChecklistSheet,
+            icon: const Icon(Icons.checklist_rounded),
+          ),
+          IconButton(
+            tooltip: "Enter asset tag / QR",
+            onPressed: _promptManualReturnTag,
+            icon: const Icon(Icons.keyboard_alt_outlined),
+          ),
           IconButton(
             tooltip: _torchOn ? "Turn off flash" : "Turn on flash",
             onPressed: () async {

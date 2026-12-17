@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../models/equipment.dart';
+import '../../services/auth_service.dart';
 import '../../services/maintenance_service.dart';
 import '../../services/role_session.dart';
 import '../../theme/app_theme.dart';
@@ -1636,6 +1637,7 @@ class _MaintenanceHomeScreenState extends State<MaintenanceHomeScreen> {
     );
 
     if (shouldLogout == true) {
+      await AuthService().logout();
       await RoleSession.clear();
       if (context.mounted) {
         Navigator.pushNamedAndRemoveUntil(context, "/login", (r) => false);

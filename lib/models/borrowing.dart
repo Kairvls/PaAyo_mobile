@@ -59,12 +59,36 @@ class BorrowCatalogItem {
   }
 }
 
+class BorrowUpcomingReservation {
+  final String equipment;
+  final int qty;
+  final String status;
+  final String window;
+
+  const BorrowUpcomingReservation({
+    required this.equipment,
+    required this.qty,
+    required this.status,
+    required this.window,
+  });
+
+  factory BorrowUpcomingReservation.fromJson(Map<String, dynamic> json) {
+    return BorrowUpcomingReservation(
+      equipment: (json["equipment"] ?? "Equipment").toString().trim(),
+      qty: int.tryParse(json["qty"]?.toString() ?? "") ?? 1,
+      status: (json["status"] ?? "Pending").toString().trim(),
+      window: (json["window"] ?? "").toString().trim(),
+    );
+  }
+}
+
 class BorrowCautionItem {
   final String name;
   final String assetTag;
   final int qty;
   final int? days;
   final String daysLabel;
+  final double estimatedLateFee;
 
   const BorrowCautionItem({
     required this.name,
@@ -72,6 +96,7 @@ class BorrowCautionItem {
     required this.qty,
     this.days,
     required this.daysLabel,
+    this.estimatedLateFee = 0.0,
   });
 
   factory BorrowCautionItem.fromJson(Map<String, dynamic> json) {
@@ -83,6 +108,8 @@ class BorrowCautionItem {
       qty: int.tryParse(json["qty"]?.toString() ?? "") ?? 1,
       days: int.tryParse(json["days"]?.toString() ?? ""),
       daysLabel: json["days_label"]?.toString() ?? "",
+      estimatedLateFee:
+          double.tryParse(json["estimated_late_fee"]?.toString() ?? "") ?? 0.0,
     );
   }
 }
@@ -92,12 +119,18 @@ class BorrowCaution {
   final int open;
   final List<BorrowCautionItem> overdueItems;
   final List<BorrowCautionItem> borrowedItems;
+  final double lateFeePerDay;
+  final double totalAccruedLateFee;
+  final double totalUnpaidFees;
 
   const BorrowCaution({
     required this.overdue,
     required this.open,
     required this.overdueItems,
     required this.borrowedItems,
+    this.lateFeePerDay = 0.0,
+    this.totalAccruedLateFee = 0.0,
+    this.totalUnpaidFees = 0.0,
   });
 
   bool get hasAny => open > 0 || overdue > 0;
@@ -112,11 +145,16 @@ class BorrowCaution {
           .toList();
     }
 
+    double dbl(dynamic v) => double.tryParse(v?.toString() ?? "") ?? 0.0;
+
     return BorrowCaution(
       overdue: int.tryParse(json["overdue"]?.toString() ?? "") ?? 0,
       open: int.tryParse(json["open"]?.toString() ?? "") ?? 0,
       overdueItems: list(json["overdue_items"]),
       borrowedItems: list(json["borrowed_items"]),
+      lateFeePerDay: dbl(json["late_fee_per_day"]),
+      totalAccruedLateFee: dbl(json["total_accrued_late_fee"]),
+      totalUnpaidFees: dbl(json["total_unpaid_fees"]),
     );
   }
 }
@@ -284,6 +322,9 @@ class BorrowSlipItem {
   final String assetTag;
   final String serial;
   final String room;
+  final String? returnCondition;
+  final double lateFee;
+  final double damageFee;
 
   const BorrowSlipItem({
     this.equipmentId = 0,
@@ -292,6 +333,9 @@ class BorrowSlipItem {
     this.assetTag = "",
     this.serial = "",
     this.room = "",
+    this.returnCondition,
+    this.lateFee = 0.0,
+    this.damageFee = 0.0,
   });
 
   String get uniquenessLabel {
@@ -304,6 +348,7 @@ class BorrowSlipItem {
   }
 
   factory BorrowSlipItem.fromJson(Map<String, dynamic> json) {
+    final cond = json["return_condition"]?.toString().trim();
     return BorrowSlipItem(
       equipmentId: int.tryParse(
             (json["equipment_id"] ?? json["id"])?.toString() ?? "",
@@ -316,6 +361,9 @@ class BorrowSlipItem {
           "",
       serial: json["serial"]?.toString() ?? "",
       room: json["room"]?.toString() ?? "",
+      returnCondition: (cond == null || cond.isEmpty) ? null : cond,
+      lateFee: double.tryParse(json["late_fee"]?.toString() ?? "") ?? 0.0,
+      damageFee: double.tryParse(json["damage_fee"]?.toString() ?? "") ?? 0.0,
     );
   }
 }
@@ -328,11 +376,24 @@ class BorrowSlip {
   final String? borrowFromIso;
   final String? expectedReturn;
   final String? expectedReturnIso;
+  final String? releasedAt;
+  final String? releasedByName;
+  final String? actualReturnAt;
   final String location;
   final String purpose;
   final bool canEdit;
   final bool canCancel;
   final String? denialReason;
+  final int lateDays;
+  final double lateFee;
+  final double damageFee;
+  final double totalFee;
+  final String? feeStatus;
+  final String? feeOrNumber;
+  final String? feeSettlementNotes;
+  final int daysOverdue;
+  final double estimatedLateFee;
+  final double lateFeePerDay;
   final List<BorrowSlipItem> items;
 
   const BorrowSlip({
@@ -343,15 +404,34 @@ class BorrowSlip {
     this.borrowFromIso,
     this.expectedReturn,
     this.expectedReturnIso,
+    this.releasedAt,
+    this.releasedByName,
+    this.actualReturnAt,
     this.location = "",
     this.purpose = "",
     this.canEdit = false,
     this.canCancel = false,
     this.denialReason,
+    this.lateDays = 0,
+    this.lateFee = 0.0,
+    this.damageFee = 0.0,
+    this.totalFee = 0.0,
+    this.feeStatus,
+    this.feeOrNumber,
+    this.feeSettlementNotes,
+    this.daysOverdue = 0,
+    this.estimatedLateFee = 0.0,
+    this.lateFeePerDay = 0.0,
     required this.items,
   });
 
   bool get isPending => status.trim().toLowerCase() == "pending";
+  bool get isOverdue => status.trim().toLowerCase() == "overdue";
+  double get effectiveLateFee => lateFee > 0 ? lateFee : estimatedLateFee;
+  double get effectiveTotalFee =>
+      totalFee > 0 ? totalFee : (effectiveLateFee + damageFee);
+  bool get hasPenalties =>
+      effectiveLateFee > 0 || damageFee > 0 || totalFee > 0;
 
   factory BorrowSlip.fromJson(Map<String, dynamic> json) {
     final rawItems = json["items"];
@@ -375,6 +455,18 @@ class BorrowSlip {
       return fallback;
     }
 
+    String? optStr(dynamic v) {
+      final s = v?.toString().trim();
+      return (s == null || s.isEmpty || s == "null") ? null : s;
+    }
+
+    double dbl(dynamic v) => double.tryParse(v?.toString() ?? "") ?? 0.0;
+    int numInt(dynamic v) => int.tryParse(v?.toString() ?? "") ?? 0;
+
+    final parsedLateFee = dbl(json["late_fee"]);
+    final parsedDamageFee = dbl(json["damage_fee"]);
+    final parsedTotal = dbl(json["total_fee"]);
+
     return BorrowSlip(
       slipNo: json["slip_no"]?.toString() ?? "",
       status: status,
@@ -385,6 +477,9 @@ class BorrowSlip {
       expectedReturn: json["expected_return"]?.toString(),
       expectedReturnIso: json["expected_return_iso"]?.toString() ??
           json["borrowing_expected_return_date"]?.toString(),
+      releasedAt: optStr(json["released_at"]),
+      releasedByName: optStr(json["released_by_name"]),
+      actualReturnAt: optStr(json["actual_return_at"]),
       location: (json["location"] ??
               json["borrowing_event_location"] ??
               "")
@@ -396,6 +491,17 @@ class BorrowSlip {
       canEdit: parseFlag(json["can_edit"], pending),
       canCancel: parseFlag(json["can_cancel"], pending),
       denialReason: json["denial_reason"]?.toString(),
+      lateDays: numInt(json["late_days"]),
+      lateFee: parsedLateFee,
+      damageFee: parsedDamageFee,
+      totalFee:
+          parsedTotal > 0 ? parsedTotal : (parsedLateFee + parsedDamageFee),
+      feeStatus: optStr(json["fee_status"]),
+      feeOrNumber: optStr(json["fee_or_number"]),
+      feeSettlementNotes: optStr(json["fee_settlement_notes"]),
+      daysOverdue: numInt(json["days_overdue"]),
+      estimatedLateFee: dbl(json["estimated_late_fee"]),
+      lateFeePerDay: dbl(json["late_fee_per_day"]),
       items: items,
     );
   }
@@ -535,6 +641,11 @@ class AdminBorrowSlip {
   final String? borrowFromIso;
   final String? expectedReturn;
   final String? expectedReturnIso;
+  final String? releasedAt;
+  final String? releasedByName;
+  final int daysOverdue;
+  final double estimatedLateFee;
+  final double lateFeePerDay;
   final String location;
   final String purpose;
   final List<AdminBorrowLine> lines;
@@ -550,6 +661,11 @@ class AdminBorrowSlip {
     this.borrowFromIso,
     this.expectedReturn,
     this.expectedReturnIso,
+    this.releasedAt,
+    this.releasedByName,
+    this.daysOverdue = 0,
+    this.estimatedLateFee = 0.0,
+    this.lateFeePerDay = 0.0,
     this.location = "",
     this.purpose = "",
     required this.lines,
@@ -576,6 +692,11 @@ class AdminBorrowSlip {
             .toList()
         : const <AdminReleasedUnit>[];
 
+    String? optStr(dynamic v) {
+      final s = v?.toString().trim();
+      return (s == null || s.isEmpty || s == "null") ? null : s;
+    }
+
     final status = (json["status"] ?? "").toString().trim();
     return AdminBorrowSlip(
       slipNo: (json["slip_no"] ?? "").toString().trim(),
@@ -593,6 +714,13 @@ class AdminBorrowSlip {
       borrowFromIso: json["borrow_from_iso"]?.toString(),
       expectedReturn: json["expected_return"]?.toString(),
       expectedReturnIso: json["expected_return_iso"]?.toString(),
+      releasedAt: optStr(json["released_at"]),
+      releasedByName: optStr(json["released_by_name"]),
+      daysOverdue: int.tryParse(json["days_overdue"]?.toString() ?? "") ?? 0,
+      estimatedLateFee:
+          double.tryParse(json["estimated_late_fee"]?.toString() ?? "") ?? 0.0,
+      lateFeePerDay:
+          double.tryParse(json["late_fee_per_day"]?.toString() ?? "") ?? 0.0,
       location: (json["location"] ?? json["borrowing_event_location"] ?? "")
           .toString()
           .trim(),
@@ -624,4 +752,30 @@ List<AdminReleasedUnit> buildFinalReturnSummary({
       returnRemarks: scanned?.remarks,
     );
   }).toList();
+}
+
+/// Computes an individual/partial return payload containing ONLY scanned units
+/// (`good` / `damaged`), leaving unscanned units out on loan.
+List<AdminReleasedUnit> buildPartialReturnSummary({
+  required List<AdminReleasedUnit> releasedUnits,
+  required Map<int, ({String status, String? remarks})> scannedResults,
+}) {
+  final out = <AdminReleasedUnit>[];
+  for (final u in releasedUnits) {
+    final scanned = scannedResults[u.equipmentId];
+    if (scanned == null) continue;
+    out.add(
+      AdminReleasedUnit(
+        equipmentId: u.equipmentId,
+        assetTag: u.assetTag,
+        qrId: u.qrId,
+        name: u.name,
+        serial: u.serial,
+        room: u.room,
+        returnStatus: scanned.status,
+        returnRemarks: scanned.remarks,
+      ),
+    );
+  }
+  return out;
 }

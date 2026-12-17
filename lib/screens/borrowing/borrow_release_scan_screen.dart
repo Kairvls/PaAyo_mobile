@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:intl/intl.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../models/borrowing.dart';
@@ -99,6 +101,70 @@ class _BorrowReleaseScanScreenState extends State<BorrowReleaseScanScreen> {
         .map((b) => b.rawValue?.trim())
         .firstWhere((v) => v != null && v.isNotEmpty, orElse: () => null);
     if (code == null) return;
+    await _processScannedCode(code);
+  }
+
+  Future<void> _promptManualTagEntry() async {
+    if (_handlingScan || _submitting) return;
+    _handlingScan = true;
+    await _scanner.stop();
+    if (!mounted) return;
+
+    final ctrl = TextEditingController();
+    final entered = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text(
+          "Enter asset tag or QR",
+          style: TextStyle(
+            fontSize: 16.5,
+            fontWeight: FontWeight.w800,
+            color: _ink,
+          ),
+        ),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          textCapitalization: TextCapitalization.characters,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+          decoration: InputDecoration(
+            hintText: "e.g. CHR-001",
+            filled: true,
+            fillColor: const Color(0xFFF8FAFC),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text("Cancel"),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            style: FilledButton.styleFrom(backgroundColor: _blue),
+            child: const Text("Verify & add"),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+
+    if (!mounted) return;
+    _handlingScan = false;
+    if (entered == null || entered.isEmpty) {
+      await _scanner.start();
+      return;
+    }
+    await _processScannedCode(entered);
+  }
+
+  Future<void> _processScannedCode(String code) async {
+    if (_handlingScan || _submitting) return;
 
     if (_totalScanned >= _totalRequested && _totalRequested > 0) {
       final now = DateTime.now();
@@ -110,6 +176,7 @@ class _BorrowReleaseScanScreenState extends State<BorrowReleaseScanScreen> {
           isError: true,
         );
       }
+      await _scanner.start();
       return;
     }
 
@@ -189,7 +256,7 @@ class _BorrowReleaseScanScreenState extends State<BorrowReleaseScanScreen> {
       _scannedEquipmentIds.add(unit.equipmentId);
     });
     _showBanner(
-      "Added ${unit.assetTag.isNotEmpty ? unit.assetTag : '#${unit.equipmentId}'} (${targetLine.scannedUnits.length}/${targetLine.requestedQty})",
+      "Added ${unit.assetTag.isNotEmpty ? unit.assetTag : '#${unit.equipmentId}'} · ${unit.name} (${targetLine.scannedUnits.length}/${targetLine.requestedQty})",
     );
 
     await Future<void>.delayed(const Duration(milliseconds: 700));
@@ -197,6 +264,223 @@ class _BorrowReleaseScanScreenState extends State<BorrowReleaseScanScreen> {
       await _scanner.start();
       _handlingScan = false;
     }
+  }
+
+  Future<void> _showUnitDetails(AdminReleasedUnit u) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Text(
+          u.name,
+          style: const TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: 16.5,
+            color: _ink,
+          ),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _unitKv("Asset Tag", u.assetTag.isNotEmpty ? u.assetTag : "—"),
+            _unitKv("Serial No.", u.serial.isNotEmpty ? u.serial : "—"),
+            _unitKv("QR Code", u.qrId.isNotEmpty ? u.qrId : "—"),
+            _unitKv("Room", u.room.isNotEmpty ? u.room : "—"),
+          ],
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            style: FilledButton.styleFrom(backgroundColor: _blue),
+            child: const Text("Close"),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _unitKv(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 88,
+            child: Text(
+              label,
+              style: const TextStyle(
+                color: _muted,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: const TextStyle(
+                color: _ink,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showReleaseAcknowledgment({
+    required int releasedCount,
+    required int requestedCount,
+    required String releasedAt,
+    required String releasedBy,
+    required List<AdminReleasedUnit> units,
+  }) async {
+    final isPartial = releasedCount < requestedCount;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      isDismissible: false,
+      enableDrag: false,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFECFDF5),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(
+                      Icons.verified_rounded,
+                      color: Color(0xFF047857),
+                      size: 22,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          isPartial
+                              ? "Partial Release Recorded"
+                              : "Equipment Release Recorded",
+                          style: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: _ink,
+                          ),
+                        ),
+                        Text(
+                          widget.slip.slipNo,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: _blue,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              const Divider(height: 1, color: _border),
+              const SizedBox(height: 10),
+              _unitKv("Borrower", widget.slip.borrowerName),
+              _unitKv("Released by", releasedBy),
+              _unitKv("Released at", releasedAt),
+              _unitKv(
+                "Quantity",
+                "$releasedCount of $requestedCount unit${requestedCount == 1 ? '' : 's'}",
+              ),
+              if (units.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                const Text(
+                  "RELEASED ASSET TAGS",
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.6,
+                    color: _muted,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 160),
+                  child: SingleChildScrollView(
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final u in units)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: _border),
+                            ),
+                            child: Text(
+                              u.assetTag.isNotEmpty
+                                  ? "${u.assetTag} · ${u.name}"
+                                  : "${u.name} (#${u.equipmentId})",
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: _ink,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: FilledButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _blue,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: const Text(
+                    "Done",
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   void _removeScannedUnit(AdminBorrowLine line, AdminReleasedUnit unit) {
@@ -267,9 +551,31 @@ class _BorrowReleaseScanScreenState extends State<BorrowReleaseScanScreen> {
       return;
     }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(behavior: SnackBarBehavior.floating, content: Text(res.message)),
+    final fallbackAdminName =
+        await const FlutterSecureStorage().read(key: "name");
+    final releasedAt = (res.releasedAt != null && res.releasedAt!.isNotEmpty)
+        ? res.releasedAt!
+        : DateFormat("MMM d, yyyy h:mm a").format(DateTime.now());
+    final releasedBy =
+        (res.releasedByName != null && res.releasedByName!.isNotEmpty)
+            ? res.releasedByName!
+            : (fallbackAdminName?.trim().isNotEmpty == true
+                ? fallbackAdminName!.trim()
+                : "System Administrator");
+    final ackUnits = res.releasedUnits.isNotEmpty
+        ? res.releasedUnits
+        : [for (final l in _lines) ...l.scannedUnits];
+
+    if (!mounted) return;
+    await _showReleaseAcknowledgment(
+      releasedCount: res.releasedCount,
+      requestedCount:
+          res.requestedCount > 0 ? res.requestedCount : _totalRequested,
+      releasedAt: releasedAt,
+      releasedBy: releasedBy,
+      units: ackUnits,
     );
+    if (!mounted) return;
     Navigator.of(context).pop(true);
   }
 
@@ -297,6 +603,11 @@ class _BorrowReleaseScanScreenState extends State<BorrowReleaseScanScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: "Enter asset tag / QR",
+            onPressed: _promptManualTagEntry,
+            icon: const Icon(Icons.keyboard_alt_outlined),
+          ),
           IconButton(
             tooltip: _torchOn ? "Turn off flash" : "Turn on flash",
             onPressed: () async {
@@ -491,6 +802,7 @@ class _BorrowReleaseScanScreenState extends State<BorrowReleaseScanScreen> {
                                 ),
                                 backgroundColor: const Color(0xFFF8FAFC),
                                 side: const BorderSide(color: _border),
+                                onPressed: () => _showUnitDetails(u),
                                 onDeleted: _submitting
                                     ? null
                                     : () => _removeScannedUnit(line, u),

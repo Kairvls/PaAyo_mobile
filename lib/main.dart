@@ -60,8 +60,10 @@ class PaAyoMobile extends StatelessWidget {
         '/reports': (_) => const AuthGate(child: ReportsScreen()),
         '/semester-inspections': (_) =>
             const AuthGate(child: SemesterInspectionsScreen()),
-        '/admin-borrowing': (_) =>
-            const AuthGate(child: AdminBorrowQueueScreen()),
+        '/admin-borrowing': (_) => const AuthGate(
+              requireAdminRole: true,
+              child: AdminBorrowQueueScreen(),
+            ),
         '/portal': (_) => const EmployeePortalScreen(),
         '/report': (_) => const ReportScreen(),
         '/borrow': (_) => const BorrowScreen(),

@@ -97,6 +97,10 @@ class _BorrowScreenState extends State<BorrowScreen>
   BorrowBorrower? _borrower;
   BorrowCaution _caution = BorrowCaution.fromJson(null);
   BorrowBlockStatus _blockStatus = const BorrowBlockStatus();
+  bool _overdueRestricted = false;
+  bool get _isOverdueRestricted =>
+      !_blockStatus.hasActivePass &&
+      (_overdueRestricted || _caution.overdue > 0);
   Timer? _passTimer;
   DateTime? _passEndsAt;
   Duration _passRemaining = Duration.zero;
@@ -105,6 +109,9 @@ class _BorrowScreenState extends State<BorrowScreen>
   String? _urgentError;
   String? _urgentSuccess;
   List<BorrowCatalogItem> _catalog = const [];
+  List<BorrowUpcomingReservation> _upcomingReservations = const [];
+  bool _showUpcomingReservations = false;
+  String _statusFilter = "All";
   final Map<int, int> _cart = {};
   /// Maps primary cart item ID → room-grouped set of same-kind units.
   final Map<int, BorrowSetSelection> _cartSets = {};
@@ -440,6 +447,16 @@ class _BorrowScreenState extends State<BorrowScreen>
             .map((e) => BorrowCatalogItem.fromJson(Map<String, dynamic>.from(e)))
             .toList()
         : <BorrowCatalogItem>[];
+    final upcoming = (data["upcoming_reservations"] is List)
+        ? (data["upcoming_reservations"] as List)
+            .whereType<Map>()
+            .map(
+              (e) => BorrowUpcomingReservation.fromJson(
+                Map<String, dynamic>.from(e),
+              ),
+            )
+            .toList()
+        : <BorrowUpcomingReservation>[];
 
     final claimAt = _earliestClaimAt();
 
@@ -481,7 +498,9 @@ class _BorrowScreenState extends State<BorrowScreen>
             ? Map<String, dynamic>.from(data["caution"] as Map)
             : null,
       );
+      _overdueRestricted = data["overdue_restricted"] == true;
       _catalog = equipment;
+      _upcomingReservations = upcoming;
       if (_roomFilter.isNotEmpty &&
           !equipment.any((e) => e.room == _roomFilter)) {
         _roomFilter = "";
@@ -711,35 +730,15 @@ class _BorrowScreenState extends State<BorrowScreen>
       return;
     }
 
-    // Soft caution (web still allows submit; confirm on mobile when overdue).
-    if (_caution.overdue > 0) {
-      final proceed = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(_radius),
-          ),
-          title: const Text("Unreturned Item"),
-          content: Text(
-            "You have ${_caution.overdue} unreturned item"
-            "${_caution.overdue == 1 ? '' : 's'}. "
-            "You can still submit — Property may delay or decline until returns "
-            "are cleared.",
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text("Cancel"),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              style: FilledButton.styleFrom(backgroundColor: _blue),
-              child: const Text("Submit anyway"),
-            ),
-          ],
-        ),
-      );
-      if (proceed != true || !mounted) return;
+    // Enforce automatic restriction while the borrower has overdue equipment
+    // (unless an Admin Urgent Borrow Pass is active or editing an existing slip).
+    if (_isOverdueRestricted && !_isEditingSlip) {
+      setState(() {
+        _error =
+            "Borrowing is restricted while you have ${_caution.overdue} overdue item"
+            "${_caution.overdue == 1 ? '' : 's'}. Return overdue items first to restore borrowing access.";
+      });
+      return;
     }
 
     setState(() {
@@ -978,6 +977,21 @@ class _BorrowScreenState extends State<BorrowScreen>
       return;
     }
 
+    if (data["overdue_restricted"] == true) {
+      setState(() {
+        _busy = false;
+        _overdueRestricted = true;
+        if (data["caution"] is Map) {
+          _caution = BorrowCaution.fromJson(
+            Map<String, dynamic>.from(data["caution"] as Map),
+          );
+        }
+        _error = data["message"]?.toString() ??
+            "Borrowing is restricted while you have overdue equipment. Return overdue items first.";
+      });
+      return;
+    }
+
     if (data["success"] != true) {
       setState(() {
         _busy = false;
@@ -1068,6 +1082,16 @@ class _BorrowScreenState extends State<BorrowScreen>
             .map((e) => BorrowCatalogItem.fromJson(Map<String, dynamic>.from(e)))
             .toList()
         : <BorrowCatalogItem>[];
+    final upcoming = (data["upcoming_reservations"] is List)
+        ? (data["upcoming_reservations"] as List)
+            .whereType<Map>()
+            .map(
+              (e) => BorrowUpcomingReservation.fromJson(
+                Map<String, dynamic>.from(e),
+              ),
+            )
+            .toList()
+        : <BorrowUpcomingReservation>[];
 
     final byId = {for (final e in equipment) e.id: e};
     final nextCart = <int, int>{};
@@ -1121,6 +1145,7 @@ class _BorrowScreenState extends State<BorrowScreen>
 
     setState(() {
       _catalog = equipment;
+      _upcomingReservations = upcoming;
       _cart
         ..clear()
         ..addAll(nextCart);
@@ -1128,6 +1153,9 @@ class _BorrowScreenState extends State<BorrowScreen>
         _caution = BorrowCaution.fromJson(
           Map<String, dynamic>.from(data["caution"] as Map),
         );
+      }
+      if (data.containsKey("overdue_restricted")) {
+        _overdueRestricted = data["overdue_restricted"] == true;
       }
       if (removedNames.isNotEmpty) {
         _error = "${_joinNames(removedNames)} "
@@ -1168,6 +1196,8 @@ class _BorrowScreenState extends State<BorrowScreen>
       if (q.isNotEmpty &&
           !e.name.toLowerCase().contains(q) &&
           !e.room.toLowerCase().contains(q) &&
+          !e.assetTag.toLowerCase().contains(q) &&
+          !e.serial.toLowerCase().contains(q) &&
           !e.brand.toLowerCase().contains(q) &&
           !e.model.toLowerCase().contains(q)) {
         continue;
@@ -1711,6 +1741,110 @@ class _BorrowScreenState extends State<BorrowScreen>
     });
   }
 
+  Future<void> _promptCartQuantity(int id) async {
+    final current = _cart[id] ?? 1;
+    final maxQty = _maxQtyForCartItem(id);
+    final set = _cartSets[id];
+    final label = set?.name ?? _cartItemName(id);
+    final ctrl = TextEditingController(text: "$current");
+    String? dialogError;
+
+    final chosen = await showDialog<int>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(_radius),
+          ),
+          title: Text(
+            "Set quantity",
+            style: const TextStyle(
+              fontWeight: FontWeight.w800,
+              fontSize: 17,
+              color: _ink,
+            ),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                "$label ($maxQty available)",
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: _muted,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: ctrl,
+                autofocus: true,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: _fieldDecoration(
+                  hintText: "Enter quantity (1–$maxQty)",
+                ),
+                onChanged: (_) {
+                  if (dialogError != null) {
+                    setDialogState(() => dialogError = null);
+                  }
+                },
+              ),
+              if (dialogError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  dialogError!,
+                  style: const TextStyle(
+                    color: Color(0xFFDC2626),
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text("Cancel"),
+            ),
+            FilledButton(
+              onPressed: () {
+                final parsed = int.tryParse(ctrl.text.trim());
+                if (parsed == null || parsed < 1) {
+                  setDialogState(
+                    () => dialogError = "Enter a quantity of at least 1.",
+                  );
+                  return;
+                }
+                if (parsed > maxQty) {
+                  setDialogState(
+                    () => dialogError =
+                        "Only $maxQty unit${maxQty == 1 ? '' : 's'} available.",
+                  );
+                  return;
+                }
+                Navigator.pop(ctx, parsed);
+              },
+              style: FilledButton.styleFrom(backgroundColor: _blue),
+              child: const Text("Apply"),
+            ),
+          ],
+        ),
+      ),
+    );
+    ctrl.dispose();
+
+    if (!mounted || chosen == null) return;
+    setState(() {
+      _cart[id] = chosen;
+      if (set != null) set.requestedQty = chosen;
+      _error = null;
+    });
+  }
+
   Future<void> _scanEquipmentQr() async {
     FocusManager.instance.primaryFocus?.unfocus();
     if (_busy) return;
@@ -1907,26 +2041,33 @@ class _BorrowScreenState extends State<BorrowScreen>
   String _fmtDay(DateTime d) => DateFormat("MMM d, yyyy").format(d);
 
   Color _statusColor(String status) {
-    switch (status) {
-      case "Pending":
+    switch (status.trim().toLowerCase()) {
+      case "pending":
         return const Color(0xFFF59E0B);
-      case "Ready for Pickup":
+      case "approved":
+      case "ready for pickup":
         return const Color(0xFF4F46E5);
-      case "Borrowed":
+      case "released":
+      case "borrowed":
         return _blue;
-      case "Overdue":
+      case "overdue":
         return const Color(0xFFDC2626);
-      case "Returned":
+      case "returned":
+      case "closed":
         return const Color(0xFF16A34A);
-      case "Denied":
+      case "denied":
+      case "rejected":
         return const Color(0xFF64748B);
-      case "Cancelled":
-      case "Canceled":
+      case "cancelled":
+      case "canceled":
         return const Color(0xFF94A3B8);
       default:
         return _muted;
     }
   }
+
+  String _formatPeso(double amount) =>
+      NumberFormat.currency(locale: "en_PH", symbol: "₱").format(amount);
 
   Future<void> _loadSlipTextCache() async {
     try {
@@ -2516,6 +2657,7 @@ class _BorrowScreenState extends State<BorrowScreen>
       _catalog = const [];
       _caution = BorrowCaution.fromJson(null);
       _blockStatus = const BorrowBlockStatus();
+      _overdueRestricted = false;
       _stopPassTimer();
       _showBlockedDetails = true;
       _urgentPurpose.clear();
@@ -3217,6 +3359,8 @@ class _BorrowScreenState extends State<BorrowScreen>
                                       _updateCartQty(entry.item.id, -1),
                                   onIncrease: () =>
                                       _updateCartQty(entry.item.id, 1),
+                                  onEditQty: () =>
+                                      _promptCartQuantity(entry.item.id),
                                   onSwap: _isEditingSlip
                                       ? () => _swapCartItem(entry.item.id)
                                       : null,
@@ -3625,6 +3769,123 @@ class _BorrowScreenState extends State<BorrowScreen>
                             ),
                           ],
                         ),
+                        if (_upcomingReservations.isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          const Divider(height: 1, color: _border),
+                          const SizedBox(height: 8),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => setState(
+                              () => _showUpcomingReservations =
+                                  !_showUpcomingReservations,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: Row(
+                                children: [
+                                  const Icon(
+                                    Icons.calendar_month_outlined,
+                                    size: 16,
+                                    color: _blue,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      "Upcoming reservations (${_upcomingReservations.length})",
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: _ink,
+                                      ),
+                                    ),
+                                  ),
+                                  Icon(
+                                    _showUpcomingReservations
+                                        ? Icons.keyboard_arrow_up_rounded
+                                        : Icons.keyboard_arrow_down_rounded,
+                                    size: 18,
+                                    color: _muted,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (_showUpcomingReservations) ...[
+                            const SizedBox(height: 6),
+                            for (final r in _upcomingReservations.take(8))
+                              Container(
+                                width: double.infinity,
+                                margin: const EdgeInsets.only(bottom: 6),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 7,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF8FAFC),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: _border),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            r.qty > 1
+                                                ? "${r.equipment} ×${r.qty}"
+                                                : r.equipment,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                              color: _ink,
+                                            ),
+                                          ),
+                                          if (r.window.isNotEmpty) ...[
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              r.window,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontSize: 11,
+                                                color: _muted,
+                                                fontWeight: FontWeight.w500,
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: _statusColor(r.status)
+                                            .withValues(alpha: 0.12),
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        r.status,
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: _statusColor(r.status),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ],
                       ],
                     ),
                   ),
@@ -4374,20 +4635,54 @@ class _BorrowScreenState extends State<BorrowScreen>
                                       ],
                                     ),
                                   ),
-                                  if (item.daysLabel.isNotEmpty) ...[
+                                  if (item.daysLabel.isNotEmpty ||
+                                      item.estimatedLateFee > 0) ...[
                                     const SizedBox(width: 8),
-                                    Text(
-                                      item.daysLabel,
-                                      style: const TextStyle(
-                                        color: Color(0xFFBE123C),
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                      ),
+                                    Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.end,
+                                      children: [
+                                        if (item.daysLabel.isNotEmpty)
+                                          Text(
+                                            item.daysLabel,
+                                            style: const TextStyle(
+                                              color: Color(0xFFBE123C),
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        if (item.estimatedLateFee > 0)
+                                          Text(
+                                            "Est. ${_formatPeso(item.estimatedLateFee)}",
+                                            style: const TextStyle(
+                                              color: Color(0xFF9F1239),
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                      ],
                                     ),
                                   ],
                                 ],
                               ),
                             ),
+                          if (_caution.totalAccruedLateFee > 0 ||
+                              _caution.totalUnpaidFees > 0) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              [
+                                if (_caution.totalAccruedLateFee > 0)
+                                  "Accruing late fees: ${_formatPeso(_caution.totalAccruedLateFee)}",
+                                if (_caution.totalUnpaidFees > 0)
+                                  "Unpaid balance: ${_formatPeso(_caution.totalUnpaidFees)}",
+                              ].join(" · "),
+                              style: const TextStyle(
+                                color: Color(0xFF9F1239),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
                         ],
                       ],
                     ),
@@ -4774,6 +5069,93 @@ class _BorrowScreenState extends State<BorrowScreen>
               ),
             ),
           ],
+          if (_isOverdueRestricted && !_isEditingSlip) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEF2F2),
+                borderRadius: BorderRadius.circular(_radiusSm),
+                border: Border.all(color: const Color(0xFFFCA5A5)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(
+                        Icons.gpp_bad_outlined,
+                        size: 18,
+                        color: Color(0xFFDC2626),
+                      ),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          "Borrowing restricted — overdue equipment",
+                          style: TextStyle(
+                            color: Color(0xFF991B1B),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    "You have ${_caution.overdue} overdue item${_caution.overdue == 1 ? '' : 's'}. "
+                    "New borrowing requests are blocked until overdue items are returned."
+                    "${_caution.totalAccruedLateFee > 0 ? ' Est. late fee: ${_formatPeso(_caution.totalAccruedLateFee)}.' : ''}",
+                    style: const TextStyle(
+                      color: Color(0xFF7F1D1D),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      height: 1.35,
+                    ),
+                  ),
+                  if (_caution.overdueItems.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    for (final oi in _caution.overdueItems.take(4))
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 3),
+                        child: Text(
+                          "• ${oi.name}"
+                          "${oi.assetTag.isNotEmpty ? ' (${oi.assetTag})' : ''}"
+                          "${oi.daysLabel.isNotEmpty ? ' · ${oi.daysLabel}' : ''}"
+                          "${oi.estimatedLateFee > 0 ? ' · ${_formatPeso(oi.estimatedLateFee)}' : ''}",
+                          style: const TextStyle(
+                            color: Color(0xFF991B1B),
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                  ],
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _loadStatus,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF991B1B),
+                      side: const BorderSide(color: Color(0xFFFCA5A5)),
+                      visualDensity: VisualDensity.compact,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    icon: const Icon(Icons.receipt_long_rounded, size: 15),
+                    label: const Text(
+                      "View overdue slips & penalties",
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (_error != null) ...[
             const SizedBox(height: 10),
             Container(
@@ -4881,7 +5263,9 @@ class _BorrowScreenState extends State<BorrowScreen>
             width: double.infinity,
             height: 52,
             child: FilledButton.icon(
-              onPressed: _busy ? null : _submit,
+              onPressed: _busy || (_isOverdueRestricted && !_isEditingSlip)
+                  ? null
+                  : _submit,
               style: FilledButton.styleFrom(
                 backgroundColor: _blue,
                 foregroundColor: Colors.white,
@@ -4901,19 +5285,23 @@ class _BorrowScreenState extends State<BorrowScreen>
                       ),
                     )
                   : Icon(
-                      _isEditingSlip
-                          ? Icons.check_rounded
-                          : Icons.send_rounded,
+                      (_isOverdueRestricted && !_isEditingSlip)
+                          ? Icons.block_rounded
+                          : _isEditingSlip
+                              ? Icons.check_rounded
+                              : Icons.send_rounded,
                       size: 18,
                     ),
               label: Text(
-                _isEditingSlip
-                    ? (_busy ? "Saving…" : "Save changes")
-                    : (_busy
-                        ? "Submitting…"
-                        : cartCount > 0
-                            ? "Submit request ($cartCount)"
-                            : "Submit request"),
+                (_isOverdueRestricted && !_isEditingSlip)
+                    ? "Return overdue items to borrow"
+                    : _isEditingSlip
+                        ? (_busy ? "Saving…" : "Save changes")
+                        : (_busy
+                            ? "Submitting…"
+                            : cartCount > 0
+                                ? "Submit request ($cartCount)"
+                                : "Submit request"),
                 style: const TextStyle(
                   fontWeight: FontWeight.w700,
                   fontSize: 15.5,
@@ -5277,10 +5665,13 @@ class _BorrowScreenState extends State<BorrowScreen>
     if (!_caution.hasAny) return const SizedBox.shrink();
 
     final lines = <String>[
-      if (_caution.overdue > 0)
-        "${_caution.overdue} overdue",
+      if (_caution.overdue > 0) "${_caution.overdue} overdue",
       if (_caution.borrowedItems.isNotEmpty)
         "${_caution.borrowedItems.length} still with you",
+      if (_caution.totalAccruedLateFee > 0)
+        "Est. late fee ${_formatPeso(_caution.totalAccruedLateFee)}",
+      if (_caution.totalUnpaidFees > 0)
+        "Unpaid fees ${_formatPeso(_caution.totalUnpaidFees)}",
     ];
 
     return Container(
@@ -5333,7 +5724,198 @@ class _BorrowScreenState extends State<BorrowScreen>
     );
   }
 
+  bool _matchesStatusFilter(BorrowSlip s) {
+    final st = s.status.trim().toLowerCase();
+    switch (_statusFilter) {
+      case "Pending":
+        return st == "pending";
+      case "Approved":
+        return st == "approved" || st == "ready for pickup";
+      case "Borrowed":
+        return st == "borrowed" || st == "released";
+      case "Overdue":
+        return st == "overdue";
+      case "Returned":
+        return st == "returned" || st == "closed";
+      case "Cancelled":
+        return st == "cancelled" ||
+            st == "canceled" ||
+            st == "denied" ||
+            st == "rejected";
+      default:
+        return true;
+    }
+  }
+
+  Widget _penaltySummaryBox(BorrowSlip s) {
+    final lateAmt = s.effectiveLateFee;
+    final dmgAmt = s.damageFee;
+    final totalAmt = s.effectiveTotalFee;
+    final isAccruing = s.isOverdue && s.lateFee <= 0 && s.estimatedLateFee > 0;
+    final fs = (s.feeStatus ?? (isAccruing ? "Accruing" : "Unpaid")).trim();
+    final fsLower = fs.toLowerCase();
+    final fsColor = fsLower == "paid" || fsLower == "waived"
+        ? const Color(0xFF047857)
+        : const Color(0xFFDC2626);
+    final daysCount = s.lateDays > 0 ? s.lateDays : s.daysOverdue;
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: fsLower == "paid" || fsLower == "waived"
+            ? const Color(0xFFF0FDF4)
+            : const Color(0xFFFEF2F2),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: fsLower == "paid" || fsLower == "waived"
+              ? const Color(0xFFBBF7D0)
+              : const Color(0xFFFECACA),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.payments_outlined,
+                size: 16,
+                color: fsColor,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  "Penalty Summary",
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: fsColor,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: fsColor.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  (s.feeOrNumber != null && s.feeOrNumber!.isNotEmpty)
+                      ? "$fs · OR #${s.feeOrNumber}"
+                      : fs,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    color: fsColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (lateAmt > 0)
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    daysCount > 0
+                        ? "Overdue late fee ($daysCount day${daysCount == 1 ? '' : 's'})"
+                        : "Overdue late fee",
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: _ink,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Text(
+                  _formatPeso(lateAmt),
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    color: _ink,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          if (dmgAmt > 0) ...[
+            if (lateAmt > 0) const SizedBox(height: 4),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    "Damage / loss charge",
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: _ink,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Text(
+                  _formatPeso(dmgAmt),
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    color: _ink,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 6),
+          const Divider(height: 1, color: _border),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  isAccruing ? "Estimated total" : "Total penalty",
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    color: _ink,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              Text(
+                _formatPeso(totalAmt),
+                style: TextStyle(
+                  fontSize: 13.5,
+                  color: fsColor,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            "Calculated by institutional policy · Adjustments are admin-only.",
+            style: TextStyle(
+              fontSize: 10.5,
+              color: _muted,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildStatus(double topInset) {
+    const filterKeys = [
+      "All",
+      "Pending",
+      "Approved",
+      "Borrowed",
+      "Overdue",
+      "Returned",
+      "Cancelled",
+    ];
+    final filteredSlips = _slips.where(_matchesStatusFilter).toList();
+
     return Column(
       children: [
         Padding(
@@ -5355,6 +5937,37 @@ class _BorrowScreenState extends State<BorrowScreen>
           ),
         ),
         if (!_busy) _statusOpenLoansNotice(),
+        if (!_busy && _slips.isNotEmpty)
+          SizedBox(
+            height: 46,
+            child: ListView.separated(
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 2),
+              scrollDirection: Axis.horizontal,
+              itemCount: filterKeys.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (_, idx) {
+                final key = filterKeys[idx];
+                final active = _statusFilter == key;
+                final label = key == "Cancelled" ? "Cancelled/Denied" : key;
+                return ChoiceChip(
+                  label: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: active ? Colors.white : _ink,
+                    ),
+                  ),
+                  selected: active,
+                  selectedColor: _blue,
+                  backgroundColor: _soft,
+                  showCheckmark: false,
+                  side: BorderSide.none,
+                  onSelected: (_) => setState(() => _statusFilter = key),
+                );
+              },
+            ),
+          ),
         if (_busy)
           const Expanded(child: Center(child: CircularProgressIndicator()))
         else if (_slips.isEmpty)
@@ -5369,23 +5982,44 @@ class _BorrowScreenState extends State<BorrowScreen>
               ),
             ),
           )
+        else if (filteredSlips.isEmpty)
+          Expanded(
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(32),
+                child: Text(
+                  "No ${_statusFilter.toLowerCase()} borrow slips.",
+                  style: const TextStyle(color: _muted, fontSize: 14),
+                ),
+              ),
+            ),
+          )
         else
           Expanded(
             child: RefreshIndicator(
               onRefresh: _loadStatus,
               child: ListView.separated(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
-                itemCount: _slips.length,
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 32),
+                itemCount: filteredSlips.length,
                 separatorBuilder: (_, _) => const SizedBox(height: 10),
                 itemBuilder: (context, i) {
-                  final s = _slips[i];
+                  final s = filteredSlips[i];
                   final color = _statusColor(s.status);
+                  final releasedText = [
+                    if ((s.releasedAt ?? "").isNotEmpty) s.releasedAt!,
+                    if ((s.releasedByName ?? "").isNotEmpty)
+                      "by ${s.releasedByName!}",
+                  ].join(" · ");
                   return Container(
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
                       color: Colors.white,
                       borderRadius: BorderRadius.circular(_radius),
-                      border: Border.all(color: _border),
+                      border: Border.all(
+                        color: s.isOverdue
+                            ? const Color(0xFFFCA5A5)
+                            : _border,
+                      ),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -5422,6 +6056,27 @@ class _BorrowScreenState extends State<BorrowScreen>
                             ),
                           ],
                         ),
+                        if (s.isOverdue && s.daysOverdue > 0) ...[
+                          const SizedBox(height: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFEF2F2),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              "${s.daysOverdue} day${s.daysOverdue == 1 ? '' : 's'} overdue · Return immediately",
+                              style: const TextStyle(
+                                color: Color(0xFFDC2626),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 8),
                         if (_formatSlipDateTime(s.borrowFrom, s.borrowFromIso)
                             .isNotEmpty)
@@ -5444,6 +6099,22 @@ class _BorrowScreenState extends State<BorrowScreen>
                             ),
                           ),
                         ],
+                        if (releasedText.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          _slipDetailRow(
+                            Icons.outbound_outlined,
+                            "Released",
+                            releasedText,
+                          ),
+                        ],
+                        if ((s.actualReturnAt ?? "").isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          _slipDetailRow(
+                            Icons.assignment_turned_in_outlined,
+                            "Returned",
+                            s.actualReturnAt!,
+                          ),
+                        ],
                         if (s.location.isNotEmpty) ...[
                           const SizedBox(height: 4),
                           _slipDetailRow(
@@ -5463,15 +6134,48 @@ class _BorrowScreenState extends State<BorrowScreen>
                         const SizedBox(height: 10),
                         for (var i = 0; i < s.items.length; i++) ...[
                           if (i > 0) const SizedBox(height: 8),
-                          Text(
-                            s.items[i].qty > 1
-                                ? "${s.items[i].name} ×${s.items[i].qty}"
-                                : s.items[i].name,
-                            style: const TextStyle(
-                              color: _ink,
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w700,
-                            ),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  s.items[i].qty > 1
+                                      ? "${s.items[i].name} ×${s.items[i].qty}"
+                                      : s.items[i].name,
+                                  style: const TextStyle(
+                                    color: _ink,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              if (s.items[i].returnCondition != null) ...[
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: s.items[i].returnCondition == "Good"
+                                        ? const Color(0xFFECFDF5)
+                                        : const Color(0xFFFEF2F2),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    s.items[i].returnCondition!,
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w800,
+                                      color:
+                                          s.items[i].returnCondition == "Good"
+                                              ? const Color(0xFF047857)
+                                              : const Color(0xFFDC2626),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                           if (s.items[i].uniquenessLabel.isNotEmpty)
                             Padding(
@@ -5487,6 +6191,7 @@ class _BorrowScreenState extends State<BorrowScreen>
                               ),
                             ),
                         ],
+                        if (s.hasPenalties) _penaltySummaryBox(s),
                         if ((s.denialReason ?? "").isNotEmpty) ...[
                           const SizedBox(height: 8),
                           Text(
@@ -5972,8 +6677,9 @@ class _CatalogTile extends StatelessWidget {
         : "$availableCount available";
     return InkWell(
       onTap: onAdd,
+      onLongPress: onLongPress,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
         child: Row(
           children: [
             Container(
@@ -6020,7 +6726,19 @@ class _CatalogTile extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(width: 8),
+            IconButton(
+              onPressed: onLongPress,
+              tooltip: "View details",
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              icon: const Icon(
+                Icons.info_outline_rounded,
+                size: 18,
+                color: Color(0xFF94A3B8),
+              ),
+            ),
+            const SizedBox(width: 4),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(
@@ -6049,6 +6767,7 @@ class _CartRow extends StatelessWidget {
   final int maxQty;
   final VoidCallback onDecrease;
   final VoidCallback onIncrease;
+  final VoidCallback onEditQty;
   final VoidCallback? onSwap;
   final VoidCallback onRemove;
 
@@ -6058,6 +6777,7 @@ class _CartRow extends StatelessWidget {
     required this.maxQty,
     required this.onDecrease,
     required this.onIncrease,
+    required this.onEditQty,
     this.onSwap,
     required this.onRemove,
   });
@@ -6107,15 +6827,24 @@ class _CartRow extends StatelessWidget {
                     ),
                   ),
                 ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 5),
-                  child: Text(
-                    "$qty/$maxQty",
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 12.5,
-                      color: Color(0xFF0F172A),
-                      fontFeatures: [FontFeature.tabularFigures()],
+                InkWell(
+                  onTap: onEditQty,
+                  borderRadius: BorderRadius.circular(6),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 6,
+                    ),
+                    child: Text(
+                      "$qty/$maxQty",
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12.5,
+                        color: Color(0xFF0025CC),
+                        decoration: TextDecoration.underline,
+                        decorationStyle: TextDecorationStyle.dotted,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
                 ),

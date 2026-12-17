@@ -448,7 +448,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                         const SizedBox(height: 10),
                         const Text(
-                          "Use your *** account to manage\ncampus equipment and maintenance.",
+                          "Use your Microsoft 365 account to manage\ncampus equipment and maintenance.",
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 14.5,

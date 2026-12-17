@@ -229,6 +229,64 @@ class _QRScannerScreenState extends State<QRScannerScreen>
     await _controller.start();
   }
 
+  Future<void> _promptManualCode() async {
+    if (_handling || widget.onCodeScanned == null) return;
+    _handling = true;
+    await _controller.stop();
+    if (!mounted) return;
+
+    final ctrl = TextEditingController();
+    final entered = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text(
+          "Enter asset tag or QR code",
+          style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800),
+        ),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          textCapitalization: TextCapitalization.characters,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+          decoration: InputDecoration(
+            hintText: "e.g. CHR-001 or EQ-QR-...",
+            filled: true,
+            fillColor: const Color(0xFFF8FAFC),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text("Cancel"),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF0025CC),
+            ),
+            child: const Text("Look up"),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+
+    if (!mounted) return;
+    if (entered == null || entered.isEmpty) {
+      _handling = false;
+      await _controller.start();
+      return;
+    }
+
+    await _handlePickScan(entered);
+  }
+
   Future<void> _handlePickScan(String code) async {
     String? error;
     try {
@@ -561,6 +619,34 @@ class _QRScannerScreenState extends State<QRScannerScreen>
                                   fontSize: 13,
                                 ),
                               ),
+                              if (widget.onCodeScanned != null) ...[
+                                const SizedBox(height: 16),
+                                OutlinedButton.icon(
+                                  onPressed: _promptManualCode,
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.white,
+                                    side: BorderSide(
+                                      color: Colors.white.withValues(alpha: 0.4),
+                                    ),
+                                    backgroundColor:
+                                        Colors.black.withValues(alpha: 0.35),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                  ),
+                                  icon: const Icon(
+                                    Icons.keyboard_alt_outlined,
+                                    size: 16,
+                                  ),
+                                  label: const Text(
+                                    "Type asset tag / QR",
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                         ),

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
 import '../../models/borrowing.dart';
 import '../../services/admin_borrow_service.dart';
@@ -132,6 +133,9 @@ class _AdminBorrowQueueScreenState extends State<AdminBorrowQueueScreen>
       await _load();
     }
   }
+
+  String _formatPeso(double amount) =>
+      NumberFormat.currency(locale: "en_PH", symbol: "₱").format(amount);
 
   (String label, Color color) _compactStatus(AdminBorrowSlip s) {
     switch (s.status) {
@@ -459,6 +463,49 @@ class _AdminBorrowQueueScreenState extends State<AdminBorrowQueueScreen>
                     "Return: ${AppDateFormat.formatRaw(s.expectedReturn, includeTimeIfPresent: true)}",
                     style: const TextStyle(fontSize: 12.5, color: _muted),
                   ),
+                if ((s.releasedAt ?? "").isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    [
+                      "Released: ${s.releasedAt!}",
+                      if ((s.releasedByName ?? "").isNotEmpty)
+                        "by ${s.releasedByName!}",
+                    ].join(" · "),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFF0F766E),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+                if (s.status == "Overdue" &&
+                    (s.daysOverdue > 0 || s.estimatedLateFee > 0)) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEF2F2),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFFECACA)),
+                    ),
+                    child: Text(
+                      [
+                        if (s.daysOverdue > 0)
+                          "${s.daysOverdue} day${s.daysOverdue == 1 ? '' : 's'} overdue",
+                        if (s.estimatedLateFee > 0)
+                          "Est. late fee ${_formatPeso(s.estimatedLateFee)} (read-only)",
+                      ].join(" · "),
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFFDC2626),
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 10),
                 for (final l in s.lines)
                   Padding(
@@ -474,6 +521,57 @@ class _AdminBorrowQueueScreenState extends State<AdminBorrowQueueScreen>
                       ),
                     ),
                   ),
+                if (s.releasedUnits.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final u in s.releasedUnits.take(6))
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: _border),
+                          ),
+                          child: Text(
+                            u.assetTag.isNotEmpty
+                                ? u.assetTag
+                                : "#${u.equipmentId}",
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              fontFamily: "monospace",
+                              color: _ink,
+                            ),
+                          ),
+                        ),
+                      if (s.releasedUnits.length > 6)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF1F5F9),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            "+${s.releasedUnits.length - 6} more",
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: _muted,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 12),
                 SizedBox(
                   width: double.infinity,

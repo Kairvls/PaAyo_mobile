@@ -157,7 +157,16 @@ class AdminBorrowService {
   }
 
   /// Commits the scanned individual equipment IDs for release (full or partial).
-  Future<({bool success, String message})> completeRelease({
+  Future<
+      ({
+        bool success,
+        String message,
+        int releasedCount,
+        int requestedCount,
+        String? releasedAt,
+        String? releasedByName,
+        List<AdminReleasedUnit> releasedUnits,
+      })> completeRelease({
     required String slipNo,
     required List<int> equipmentIds,
   }) async {
@@ -171,9 +180,29 @@ class AdminBorrowService {
           ? Map<String, dynamic>.from(response.data)
           : <String, dynamic>{};
       if (response.statusCode == 200 && data["success"] == true) {
+        final rawUnits = data["released_units"];
+        final units = rawUnits is List
+            ? rawUnits
+                .whereType<Map>()
+                .map(
+                  (e) => AdminReleasedUnit.fromJson(
+                    Map<String, dynamic>.from(e),
+                  ),
+                )
+                .toList()
+            : const <AdminReleasedUnit>[];
         return (
           success: true,
           message: data["message"]?.toString() ?? "Equipment released.",
+          releasedCount:
+              int.tryParse(data["released_count"]?.toString() ?? "") ??
+                  equipmentIds.length,
+          requestedCount:
+              int.tryParse(data["requested_count"]?.toString() ?? "") ??
+                  equipmentIds.length,
+          releasedAt: data["released_at"]?.toString().trim(),
+          releasedByName: data["released_by_name"]?.toString().trim(),
+          releasedUnits: units,
         );
       }
       return (
@@ -183,6 +212,11 @@ class AdminBorrowService {
           statusCode: response.statusCode,
           fallback: "Could not complete release.",
         ),
+        releasedCount: 0,
+        requestedCount: 0,
+        releasedAt: null,
+        releasedByName: null,
+        releasedUnits: const <AdminReleasedUnit>[],
       );
     } on DioException catch (e) {
       return (
@@ -194,9 +228,22 @@ class AdminBorrowService {
                 statusCode: e.response?.statusCode,
                 fallback: "Could not complete release.",
               ),
+        releasedCount: 0,
+        requestedCount: 0,
+        releasedAt: null,
+        releasedByName: null,
+        releasedUnits: const <AdminReleasedUnit>[],
       );
     } catch (_) {
-      return (success: false, message: ApiErrors.noConnection);
+      return (
+        success: false,
+        message: ApiErrors.noConnection,
+        releasedCount: 0,
+        requestedCount: 0,
+        releasedAt: null,
+        releasedByName: null,
+        releasedUnits: const <AdminReleasedUnit>[],
+      );
     }
   }
 
@@ -252,10 +299,26 @@ class AdminBorrowService {
     }
   }
 
-  /// Submits final bulk return statuses (`good`, `damaged`, `missing`) per unit.
-  Future<({bool success, String message})> completeBulkReturn({
+  /// Submits final bulk return or partial/individual return statuses per unit.
+  Future<
+      ({
+        bool success,
+        String message,
+        bool partialReturn,
+        int remainingCount,
+        int goodCount,
+        int damagedCount,
+        int missingCount,
+        int lateDays,
+        double lateFee,
+        double damageFee,
+        double missingFee,
+        double totalFee,
+        String? feeStatus,
+      })> completeBulkReturn({
     required String slipNo,
     required List<AdminReleasedUnit> items,
+    bool partialReturn = false,
   }) async {
     try {
       final payload = items
@@ -270,16 +333,33 @@ class AdminBorrowService {
           .toList();
       final response = await _dio.post(
         "$baseUrl/admin/borrowing/${Uri.encodeComponent(slipNo.trim())}/return/complete",
-        data: {"items": payload},
+        data: {
+          "items": payload,
+          if (partialReturn) "partial_return": true,
+        },
         options: await _authOptions(receiveTimeout: const Duration(seconds: 45)),
       );
       final data = response.data is Map
           ? Map<String, dynamic>.from(response.data)
           : <String, dynamic>{};
       if (response.statusCode == 200 && data["success"] == true) {
+        int n(dynamic v) => int.tryParse(v?.toString() ?? "") ?? 0;
+        double d(dynamic v) => double.tryParse(v?.toString() ?? "") ?? 0.0;
+        final fs = data["fee_status"]?.toString().trim();
         return (
           success: true,
           message: data["message"]?.toString() ?? "Bulk return completed.",
+          partialReturn: data["partial_return"] == true,
+          remainingCount: n(data["remaining_count"]),
+          goodCount: n(data["good_count"]),
+          damagedCount: n(data["damaged_count"]),
+          missingCount: n(data["missing_count"]),
+          lateDays: n(data["late_days"]),
+          lateFee: d(data["late_fee"]),
+          damageFee: d(data["damage_fee"]),
+          missingFee: d(data["missing_fee"]),
+          totalFee: d(data["total_fee"]),
+          feeStatus: (fs == null || fs.isEmpty) ? null : fs,
         );
       }
       return (
@@ -289,6 +369,17 @@ class AdminBorrowService {
           statusCode: response.statusCode,
           fallback: "Could not complete return.",
         ),
+        partialReturn: false,
+        remainingCount: 0,
+        goodCount: 0,
+        damagedCount: 0,
+        missingCount: 0,
+        lateDays: 0,
+        lateFee: 0.0,
+        damageFee: 0.0,
+        missingFee: 0.0,
+        totalFee: 0.0,
+        feeStatus: null,
       );
     } on DioException catch (e) {
       return (
@@ -300,9 +391,34 @@ class AdminBorrowService {
                 statusCode: e.response?.statusCode,
                 fallback: "Could not complete return.",
               ),
+        partialReturn: false,
+        remainingCount: 0,
+        goodCount: 0,
+        damagedCount: 0,
+        missingCount: 0,
+        lateDays: 0,
+        lateFee: 0.0,
+        damageFee: 0.0,
+        missingFee: 0.0,
+        totalFee: 0.0,
+        feeStatus: null,
       );
     } catch (_) {
-      return (success: false, message: ApiErrors.noConnection);
+      return (
+        success: false,
+        message: ApiErrors.noConnection,
+        partialReturn: false,
+        remainingCount: 0,
+        goodCount: 0,
+        damagedCount: 0,
+        missingCount: 0,
+        lateDays: 0,
+        lateFee: 0.0,
+        damageFee: 0.0,
+        missingFee: 0.0,
+        totalFee: 0.0,
+        feeStatus: null,
+      );
     }
   }
 }
